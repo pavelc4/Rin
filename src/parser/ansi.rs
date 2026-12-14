@@ -129,6 +129,17 @@ struct AnsiPerformer {
     current_style: CellStyle,
 }
 
+/// ECMA-48: for a count parameter, an omitted or zero value means 1.
+fn count(params: &Params, index: usize) -> usize {
+    params
+        .iter()
+        .nth(index)
+        .and_then(|p| p.first())
+        .copied()
+        .filter(|&v| v != 0)
+        .unwrap_or(1) as usize
+}
+
 impl AnsiPerformer {
     fn new() -> Self {
         Self {
@@ -207,19 +218,19 @@ impl Perform for AnsiPerformer {
 
         match c {
             'A' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as i32;
+                let n = count(params, 0) as i32;
                 self.commands.push(Command::MoveCursorRelative(0, -n));
             }
             'B' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as i32;
+                let n = count(params, 0) as i32;
                 self.commands.push(Command::MoveCursorRelative(0, n));
             }
             'C' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as i32;
+                let n = count(params, 0) as i32;
                 self.commands.push(Command::MoveCursorRelative(n, 0));
             }
             'D' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as i32;
+                let n = count(params, 0) as i32;
                 self.commands.push(Command::MoveCursorRelative(-n, 0));
             }
             'H' | 'f' => {
@@ -250,27 +261,27 @@ impl Perform for AnsiPerformer {
             }
             'm' => self.handle_sgr(params),
             'L' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::InsertLine(n));
             }
             'M' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::DeleteLine(n));
             }
             '@' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::InsertChars(n));
             }
             'P' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::DeleteChars(n));
             }
             'S' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::ScrollUp(n));
             }
             'T' => {
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::ScrollDown(n));
             }
             's' => self.commands.push(Command::SaveCursor),
@@ -334,17 +345,17 @@ impl Perform for AnsiPerformer {
             }
             'E' => {
                 // CNL - Cursor Next Line
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::CursorNextLine(n));
             }
             'F' => {
                 // CPL - Cursor Previous Line
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::CursorPreviousLine(n));
             }
             'X' => {
                 // ECH - Erase Character
-                let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&1) as usize;
+                let n = count(params, 0);
                 self.commands.push(Command::EraseChars(n));
             }
             _ => {}

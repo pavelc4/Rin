@@ -7,6 +7,9 @@ pub struct Grid {
     dirty_rows: Vec<bool>,
     width: usize,
     height: usize,
+    /// Physical row that currently holds logical row 0. Scrolling the whole
+    /// screen only moves this index instead of shifting every cell.
+    row_offset: usize,
 }
 
 impl Grid {
@@ -18,6 +21,7 @@ impl Grid {
             dirty_rows,
             width,
             height,
+            row_offset: 0,
         }
     }
 
@@ -29,11 +33,21 @@ impl Grid {
         self.height
     }
 
+    #[inline]
+    fn phys(&self, y: usize) -> usize {
+        let row = y + self.row_offset;
+        if row >= self.height {
+            row - self.height
+        } else {
+            row
+        }
+    }
+
     pub fn get(&self, x: usize, y: usize) -> Option<&Cell> {
         if x >= self.width || y >= self.height {
             return None;
         }
-        self.cells.get(y * self.width + x)
+        self.cells.get(self.phys(y) * self.width + x)
     }
 
     pub fn get_mut(&mut self, x: usize, y: usize) -> Option<&mut Cell> {
@@ -41,7 +55,7 @@ impl Grid {
             return None;
         }
         self.dirty_rows[y] = true;
-        let idx = y * self.width + x;
+        let idx = self.phys(y) * self.width + x;
         self.cells.get_mut(idx)
     }
 
@@ -49,7 +63,7 @@ impl Grid {
         if x >= self.width || y >= self.height {
             anyhow::bail!("Position out of bounds: ({}, {})", x, y);
         }
-        let idx = y * self.width + x;
+        let idx = self.phys(y) * self.width + x;
         self.cells[idx] = cell;
         self.dirty_rows[y] = true;
         Ok(())
@@ -59,8 +73,8 @@ impl Grid {
         if x1 >= self.width || y1 >= self.height || x2 >= self.width || y2 >= self.height {
             return false;
         }
-        let idx1 = y1 * self.width + x1;
-        let idx2 = y2 * self.width + x2;
+        let idx1 = self.phys(y1) * self.width + x1;
+        let idx2 = self.phys(y2) * self.width + x2;
         self.cells.swap(idx1, idx2);
         self.dirty_rows[y1] = true;
         self.dirty_rows[y2] = true;
@@ -68,7 +82,7 @@ impl Grid {
     }
 
     pub fn take_row(&mut self, y: usize) -> Vec<Cell> {
-        let start = y * self.width;
+        let start = self.phys(y) * self.width;
         let end = start + self.width;
         let mut taken = Vec::with_capacity(self.width);
         for cell in &mut self.cells[start..end] {
@@ -81,6 +95,27 @@ impl Grid {
     pub fn clear(&mut self) {
         self.cells.fill(Cell::default());
         self.dirty_rows.fill(true);
+        self.row_offset = 0;
+    }
+
+    /// Shifts every row up by `n`, dropping the rows that leave the top. The
+    /// caller must have copied anything it wants to keep.
+    pub fn rotate_up(&mut self, n: usize) {
+        if self.height == 0 {
+            return;
+        }
+        self.row_offset = (self.row_offset + n) % self.height;
+        // Every logical row now holds different content.
+        self.dirty_rows.fill(true);
+    }
+
+    /// Resets rows `start..end` to empty.
+    pub fn clear_rows(&mut self, start: usize, end: usize) {
+        for y in start..end.min(self.height) {
+            let row_start = self.phys(y) * self.width;
+            self.cells[row_start..row_start + self.width].fill(Cell::default());
+            self.dirty_rows[y] = true;
+        }
     }
 
     pub fn resize(&mut self, new_width: usize, new_height: usize) {
@@ -90,8 +125,9 @@ impl Grid {
         let copy_height = self.height.min(new_height);
 
         for y in 0..copy_height {
+            let old_row = self.phys(y) * self.width;
             for x in 0..copy_width {
-                let old_idx = y * self.width + x;
+                let old_idx = old_row + x;
                 let new_idx = y * new_width + x;
                 new_cells[new_idx] = std::mem::take(&mut self.cells[old_idx]);
             }
@@ -101,13 +137,14 @@ impl Grid {
         self.dirty_rows = vec![true; new_height];
         self.width = new_width;
         self.height = new_height;
+        self.row_offset = 0;
     }
 
     pub fn row(&self, y: usize) -> Option<&[Cell]> {
         if y >= self.height {
             return None;
         }
-        let start = y * self.width;
+        let start = self.phys(y) * self.width;
         let end = start + self.width;
         Some(&self.cells[start..end])
     }
@@ -137,7 +174,7 @@ impl Grid {
         if y >= self.height {
             return None;
         }
-        let start = y * self.width;
+        let start = self.phys(y) * self.width;
         let end = start + self.width;
         Some(&mut self.cells[start..end])
     }

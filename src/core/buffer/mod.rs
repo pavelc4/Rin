@@ -113,7 +113,23 @@ impl TerminalBuffer {
     }
 
     pub fn resize(&mut self, width: usize, height: usize) -> Result<()> {
-        self.grid.resize(width, height);
+        let old_height = self.grid.height();
+
+        if self.alternate_state.is_some() {
+            // Full-screen apps repaint themselves; never touch scrollback.
+            self.grid.resize(width, height);
+        } else if height < old_height && self.cursor_y >= height {
+            // If the cursor would fall off the bottom, scroll the screen up
+            // first so the prompt line stays visible, like a real terminal.
+            // Those rows land in scrollback; growing again does not pull them
+            // back, otherwise the shell's own repaint would duplicate them.
+            let shift = self.cursor_y - height + 1;
+            self.scroll_up(shift);
+            self.grid.resize(width, height);
+        } else {
+            self.grid.resize(width, height);
+        }
+
         self.cursor_x = self.cursor_x.min(width.saturating_sub(1));
         self.cursor_y = self.cursor_y.min(height.saturating_sub(1));
         Ok(())
@@ -209,7 +225,11 @@ impl TerminalBuffer {
                 if c == '\n' {
                     let (_, bottom) = self.effective_scroll_region();
                     if self.cursor_y >= bottom {
+                        // Line feed at the bottom scrolls the screen but leaves
+                        // the cursor on the last row; otherwise the next line
+                        // would overwrite the one that just scrolled off.
                         self.scroll_up(1);
+                        self.cursor_y = bottom;
                     } else {
                         self.cursor_y += 1;
                     }
@@ -226,6 +246,7 @@ impl TerminalBuffer {
                     let (_, bottom) = self.effective_scroll_region();
                     if self.cursor_y >= bottom {
                         self.scroll_up(1);
+                        self.cursor_y = bottom;
                     } else {
                         self.cursor_y += 1;
                     }
@@ -459,3 +480,86 @@ mod alternate;
 mod cursor;
 mod screen;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::AnsiParser;
+
+    fn feed(buffer: &mut TerminalBuffer, parser: &mut AnsiParser, data: &[u8]) {
+        for cmd in parser.parse(data).unwrap() {
+            buffer.execute_command(cmd).unwrap();
+        }
+    }
+
+    #[test]
+    fn cursor_moves_without_a_count_default_to_one() {
+        let mut buffer = TerminalBuffer::new(10, 6);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"P1\r\nP2\r\nP3\r\n");
+        assert_eq!((buffer.cursor_x, buffer.cursor_y), (0, 3));
+
+        feed(&mut buffer, &mut parser, b"\x1b[A");
+        assert_eq!(buffer.cursor_y, 2, "CSI A moves up one row");
+        feed(&mut buffer, &mut parser, b"\x1b[B");
+        assert_eq!(buffer.cursor_y, 3, "CSI B moves down one row");
+        feed(&mut buffer, &mut parser, b"\x1b[C\x1b[D");
+        assert_eq!(buffer.cursor_x, 0, "CSI C/D move by one column");
+    }
+
+    fn row_text(buffer: &TerminalBuffer, y: usize) -> String {
+        let row = buffer.grid().row(y).expect("row in range");
+        let text: String = row.iter().map(|cell| cell.character).collect();
+        text.trim_end().to_string()
+    }
+
+    #[test]
+    fn scrolling_keeps_rows_in_order_and_feeds_scrollback() {
+        let mut buffer = TerminalBuffer::new(4, 3);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"a\r\nb\r\nc\r\nd");
+
+        // "a" scrolled off into scrollback, "b c d" remain, cursor on the last row.
+        assert_eq!(buffer.scrollback_len(), 1);
+        assert_eq!(row_text(&buffer, 0), "b");
+        assert_eq!(row_text(&buffer, 1), "c");
+        assert_eq!(row_text(&buffer, 2), "d");
+        assert_eq!((buffer.cursor_x, buffer.cursor_y), (1, 2));
+    }
+
+    #[test]
+    fn scrolling_twice_then_writing_lands_on_the_bottom_row() {
+        let mut buffer = TerminalBuffer::new(4, 3);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"1\r\n2\r\n3\r\n4\r\n5");
+
+        assert_eq!(buffer.scrollback_len(), 2);
+        assert_eq!(row_text(&buffer, 0), "3");
+        assert_eq!(row_text(&buffer, 1), "4");
+        assert_eq!(row_text(&buffer, 2), "5");
+    }
+
+    #[test]
+    fn resize_after_scroll_keeps_the_shifted_rows() {
+        let mut buffer = TerminalBuffer::new(4, 3);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"a\r\nb\r\nc\r\nd");
+        buffer.resize(4, 4).unwrap();
+
+        assert_eq!(row_text(&buffer, 0), "b");
+        assert_eq!(row_text(&buffer, 1), "c");
+        assert_eq!(row_text(&buffer, 2), "d");
+        assert_eq!(row_text(&buffer, 3), "");
+    }
+
+    #[test]
+    fn scrolling_inside_a_scroll_region_keeps_scrollback_untouched() {
+        let mut buffer = TerminalBuffer::new(4, 4);
+        let mut parser = AnsiParser::new();
+        // DECSTBM rows 2..3, then park the cursor on the last row of the region.
+        feed(&mut buffer, &mut parser, b"\x1b[2;3r\x1b[3;1Htop\r\nx\r\ny\r\nz");
+
+        assert_eq!(buffer.scrollback_len(), 0);
+        assert_eq!(row_text(&buffer, 0), "");
+        assert_eq!(row_text(&buffer, 3), "");
+    }
+}

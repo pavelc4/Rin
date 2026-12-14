@@ -44,35 +44,37 @@ impl TerminalBuffer {
     }
 
     pub fn scroll_up(&mut self, n: usize) {
-        let width = self.grid.width();
         let (top, bottom) = self.effective_scroll_region();
         let full_height = self.grid.height().saturating_sub(1);
+        let n = n.min(bottom - top + 1);
+        if n == 0 {
+            return;
+        }
 
         if top == 0 && bottom == full_height {
-            for y in 0..n.min(bottom + 1) {
-                self.scrollback.push_back(self.grid.take_row(y));
+            // Whole-screen scroll: keep the rows leaving the top, then just
+            // move the row offset. Shifting the cells instead costs a screen
+            // copy per emitted line, which stalls the UI thread on the engine
+            // lock while a command floods the terminal.
+            for y in 0..n {
+                let row = self.grid.row(y).map(|row| row.to_vec()).unwrap_or_default();
+                self.scrollback.push_back(row);
             }
             while self.scrollback.len() > self.scrollback_limit {
                 self.scrollback.pop_front();
             }
+            self.grid.rotate_up(n);
+            self.grid.clear_rows(bottom + 1 - n, bottom + 1);
+            self.cursor_y = self.cursor_y.saturating_sub(n);
+            return;
         }
 
         for y in (top + n)..=bottom {
-            for x in 0..width {
+            for x in 0..self.grid.width() {
                 self.grid.swap_cells(x, y, x, y - n);
             }
         }
-
-        let clear_start = if bottom + 1 >= n { bottom + 1 - n } else { top };
-        for y in clear_start..=bottom {
-            for x in 0..width {
-                let _ = self.grid.set(x, y, Cell::default());
-            }
-        }
-
-        if top == 0 && bottom == full_height {
-            self.cursor_y = self.cursor_y.saturating_sub(n);
-        }
+        self.grid.clear_rows(bottom + 1 - n, bottom + 1);
     }
 
     pub fn scroll_down(&mut self, n: usize) {
