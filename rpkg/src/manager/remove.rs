@@ -37,10 +37,14 @@ impl PackageManager {
             if let Some(pkg) = self.installed.remove(name) {
                 for file_path in &pkg.files {
                     let absolute_path = self.prefix.join(file_path);
-                    if absolute_path.exists()
-                        && (absolute_path.is_file() || absolute_path.is_symlink())
-                    {
-                        let _ = fs::remove_file(&absolute_path);
+                    // Older installs recorded only the proxy symlink, so also
+                    // clean up its `<name>.elf` companion.
+                    let mut elf_name = absolute_path.clone().into_os_string();
+                    elf_name.push(".elf");
+                    for path in [absolute_path, std::path::PathBuf::from(elf_name)] {
+                        if path.exists() && (path.is_file() || path.is_symlink()) {
+                            let _ = fs::remove_file(&path);
+                        }
                     }
                 }
             }

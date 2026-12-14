@@ -199,7 +199,12 @@ pub fn extract_deb<R: Read>(reader: R, target_dir: &Path) -> anyhow::Result<Vec<
                             || dest_str.contains(".so");
 
                         if is_executable && !is_library {
-                            let elf_dest_path = dest_path.with_extension("elf");
+                            // Append, do not replace: `with_extension` turns
+                            // `python3.11` into `python3.elf`, which the proxy
+                            // never finds (`<name>.elf`).
+                            let mut elf_name = dest_path.clone().into_os_string();
+                            elf_name.push(".elf");
+                            let elf_dest_path = PathBuf::from(elf_name);
                             let _ = fs::remove_file(&elf_dest_path);
 
                             let out_file = File::create(&elf_dest_path)?;
@@ -214,6 +219,7 @@ pub fn extract_deb<R: Read>(reader: R, target_dir: &Path) -> anyhow::Result<Vec<
                             let rpkg_proxy =
                                 PathBuf::from(crate::DEFAULT_PREFIX).join("usr/bin/rpkg");
                             std::os::unix::fs::symlink(&rpkg_proxy, &dest_path)?;
+                            installed_files.push(format!("{}.elf", clean_str));
                         } else {
                             let _ = fs::remove_file(&dest_path);
                             let out_file = File::create(&dest_path)?;
