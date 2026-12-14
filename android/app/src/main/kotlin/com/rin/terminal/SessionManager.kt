@@ -23,10 +23,22 @@ class SessionManager(
 
     private var sessionCounter = 0
 
+    private val prefix: String get() = context.filesDir.absolutePath
+
+    private fun resolveShell(): String {
+        val prefs = context.getSharedPreferences("rin_prefs", Context.MODE_PRIVATE)
+        val name = prefs.getString("default_shell", "fish") ?: "fish"
+        if (name !in setOf("fish", "zsh", "bash", "mksh")) return "/system/bin/sh"
+
+        val candidate = java.io.File(context.filesDir, "usr/bin/$name")
+        return if (candidate.canExecute()) candidate.absolutePath else "/system/bin/sh"
+    }
+
     fun createSession(asRoot: Boolean = false): TerminalSession {
         sessionCounter++
         val hasPermission = if (StoragePermissionHelper.isStoragePermissionGranted(context)) 1 else 0
-        
+        val shellPath = resolveShell()
+
         val handle = if (asRoot && RootHelper.isRootAvailable()) {
             val suPath = RootHelper.getSuPath() ?: "su"
             RinLib.createRootEngine(
@@ -34,14 +46,18 @@ class SessionManager(
                 homeDir,
                 username,
                 hasPermission,
-                suPath
+                suPath,
+                prefix,
+                shellPath
             )
         } else {
             RinLib.createEngine(
                 80, 24, 14.0f,
                 homeDir,
                 username,
-                hasPermission
+                hasPermission,
+                prefix,
+                shellPath
             )
         }
         

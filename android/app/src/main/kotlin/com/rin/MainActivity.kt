@@ -137,8 +137,90 @@ class MainActivity : ComponentActivity() {
         Log.i("Rin", "Installed rin-perm-storage script")
     }
 
-    private fun startTerminalService() {
-        val intent = Intent(this, TerminalSessionService::class.java)
+    private fun installShellConfigs(homeDir: File, user: String) {
+        val prefix = filesDir.absolutePath
+        File(prefix, "tmp").mkdirs()
+        File(prefix, "usr/lib").mkdirs()
+        File(prefix, "etc").mkdirs()
+
+        val env = """
+            export PATH="$prefix/usr/bin:/system/bin:/system/xbin:/system/sbin:${'$'}PATH"
+            export LD_LIBRARY_PATH="$prefix/usr/lib:${'$'}{LD_LIBRARY_PATH:-}"
+            export PREFIX="$prefix"
+            export TMPDIR="$prefix/tmp"
+            [ -n "${'$'}USER" ] || USER="$user"
+            export USER
+        """.trimIndent()
+
+        val prompt = """
+            _rin_prompt() {
+                local pwd_display="${'$'}PWD"
+                if [ "${'$'}PWD" = "${'$'}HOME" ]; then
+                    pwd_display="~"
+                elif [ "${'$'}{PWD#${'$'}HOME/}" != "${'$'}PWD" ]; then
+                    pwd_display="~/${'$'}{PWD#${'$'}HOME/}"
+                fi
+
+                if [ "${'$'}(id -u)" = "0" ]; then
+                    printf '\033[31mroot\033[0m@rin-%s:\033[34m%s\033[0m# ' "${'$'}USER" "${'$'}pwd_display"
+                else
+                    printf 'rin@%s:\033[34m%s\033[0m${'$'} ' "${'$'}USER" "${'$'}pwd_display"
+                fi
+            }
+        """.trimIndent()
+
+        val permGuard = """
+            if [ ! -f "$prefix/.storage_permission" ]; then
+                rin-perm-storage
+            fi
+        """.trimIndent()
+
+        fun writeIfMissing(file: File, body: String) {
+            if (!file.exists()) {
+                file.parentFile?.mkdirs()
+                file.writeText(body + "\n")
+            }
+        }
+
+        val posixBody = """
+            $env
+
+            $prompt
+
+            PS1='${'$'}(_rin_prompt)'
+
+            $permGuard
+        """.trimIndent()
+
+        writeIfMissing(File(homeDir, ".mkshrc"), posixBody)
+        writeIfMissing(File(homeDir, ".bashrc"), posixBody)
+        writeIfMissing(File(homeDir, ".zshrc"), posixBody)
+
+        writeIfMissing(File(homeDir, ".config/fish/config.fish"), """
+            set -gx PATH $prefix/usr/bin ${'$'}PATH
+            set -gx LD_LIBRARY_PATH $prefix/usr/lib ${'$'}LD_LIBRARY_PATH
+            set -gx PREFIX $prefix
+            set -gx TMPDIR $prefix/tmp
+
+            function fish_prompt
+                set -l pwd (prompt_pwd)
+                if test (id -u) -eq 0
+                    printf '\033[31mroot\033[0m@rin-%s:\033[34m%s\033[0m# ' ${'$'}USER ${'$'}pwd
+                else
+                    printf 'rin@%s:\033[34m%s\033[0m${'$'} ' ${'$'}USER ${'$'}pwd
+                end
+            end
+
+            function fish_greeting
+            end
+
+            if not test -f $prefix/.storage_permission
+                rin-perm-storage
+            end
+        """.trimIndent())
+    }
+
+    private fun startTerminalService() {        val intent = Intent(this, TerminalSessionService::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(intent)
         } else {
@@ -151,6 +233,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         installPrebuiltBinaries()
+        installShellConfigs(
+            filesDir.resolve("home").also { it.mkdirs() },
+            getStoredUsername(this) ?: "user"
+        )
         startTerminalService()
 
         setContent {
@@ -181,36 +267,6 @@ class MainActivity : ComponentActivity() {
                     val homeDir = filesDir.resolve("home").also { it.mkdirs() }
                     val currentUser = username ?: "user"
 
-                    val prefix = filesDir.absolutePath
-                    val mkshrc = homeDir.resolve(".mkshrc")
-                    mkshrc.writeText("""
-                        USER=${"$"}{USER:-$currentUser}
-                        export PATH=/system/xbin:/system/bin:/system/sbin:$prefix/usr/bin:${"$"}{PATH}
-                        export LD_LIBRARY_PATH=$prefix/usr/lib:${"$"}{LD_LIBRARY_PATH}
-                        
-                        _rin_prompt() {
-                            local pwd_display="${"$"}PWD"
-                            if [ "${"$"}PWD" = "${"$"}HOME" ]; then
-                                pwd_display="~"
-                            elif [ "${"$"}{PWD#${"$"}HOME/}" != "${"$"}PWD" ]; then
-                                pwd_display="~/${"$"}{PWD#${"$"}HOME/}"
-                            fi
-                            
-                            if [ "${"$"}(id -u)" = "0" ]; then
-                                printf '\033[31mroot\033[0m@rin-%s:\033[34m%s\033[0m# ' "${"$"}USER" "${"$"}pwd_display"
-                            else
-                                printf 'rin@%s:\033[34m%s\033[0m${"$"} ' "${"$"}USER" "${"$"}pwd_display"
-                            fi
-                        }
-                        
-                        PS1='${"$"}(_rin_prompt)'
-                        
-                        # Auto-request storage permission if not yet granted
-                        if [ ! -f "$prefix/.storage_permission" ]; then
-                            rin-perm-storage
-                        fi
-                    """.trimIndent() + "\n")
-                    
                     val sessionManager = remember {
                         getOrCreateSessionManager(
                             homeDir = homeDir.absolutePath,

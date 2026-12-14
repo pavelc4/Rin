@@ -175,14 +175,15 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         isSubpixelText = true
     }
 
+    // Measured once per font change, not once per cell per frame.
+    private var cachedCharWidth = 0f
+    private var cachedLineHeight = 0f
+
     private val charWidth: Float
-        get() = textPaint.measureText("W")
+        get() = cachedCharWidth
 
     private val lineHeight: Float
-        get() {
-            val metrics = textPaint.fontMetrics
-            return metrics.descent - metrics.ascent
-        }
+        get() = cachedLineHeight
 
     private var needsResize = false
 
@@ -207,20 +208,30 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         }
     })
 
+    private val dirtyPoller = object : Runnable {
+        override fun run() {
+            if (engineHandle != 0L && RinLib.hasDirtyRows(engineHandle)) {
+                invalidate()
+            }
+            postDelayed(this, 16)
+        }
+    }
+
     init {
         isFocusable = true
         isFocusableInTouchMode = true
         setOnCreateContextMenuListener(this)
         updatePaint()
+    }
 
-        postDelayed(object : Runnable {
-            override fun run() {
-                if (engineHandle != 0L && RinLib.hasDirtyRows(engineHandle)) {
-                    invalidate()
-                }
-                postDelayed(this, 33)
-            }
-        }, 33)
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        postDelayed(dirtyPoller, 16)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(dirtyPoller)
+        super.onDetachedFromWindow()
     }
 
     private fun updatePaint() {
@@ -228,6 +239,48 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
             TypedValue.COMPLEX_UNIT_SP,
             fontSize,
             resources.displayMetrics
+        )
+        fgPaint.textSize = textPaint.textSize
+        cachedCharWidth = textPaint.measureText("W")
+        val metrics = textPaint.fontMetrics
+        cachedLineHeight = metrics.descent - metrics.ascent
+    }
+
+    private fun drawRun(
+        canvas: Canvas,
+        text: CharSequence,
+        startCol: Int,
+        color: Int,
+        bold: Boolean,
+        italic: Boolean,
+        dim: Boolean,
+        charW: Float,
+        baselineY: Float
+    ) {
+        if (text.isEmpty()) return
+        fgPaint.color = color
+        fgPaint.isFakeBoldText = bold
+        fgPaint.textSkewX = if (italic) -0.25f else 0f
+        fgPaint.alpha = if (dim) 150 else 255
+        canvas.drawText(text, 0, text.length, startCol * charW, baselineY, fgPaint)
+    }
+
+    private fun drawBg(
+        canvas: Canvas,
+        startCol: Int,
+        colCount: Int,
+        row: Int,
+        color: Int,
+        charW: Float,
+        lh: Float
+    ) {
+        bgPaint.color = color
+        canvas.drawRect(
+            startCol * charW,
+            row * lh,
+            (startCol + colCount) * charW,
+            (row + 1) * lh,
+            bgPaint
         )
     }
 
@@ -368,7 +421,9 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         val clip = clipboardManager.primaryClip
         if (clip != null && clip.itemCount > 0) {
             val text = clip.getItemAt(0).text?.toString() ?: return
-            onInputCallback(text.toByteArray())
+            val bracketed = engineHandle != 0L && RinLib.isBracketedPaste(engineHandle)
+            val payload = if (bracketed) "\u001b[200~$text\u001b[201~" else text
+            onInputCallback(payload.toByteArray())
             invalidate()
         }
     }
@@ -383,28 +438,24 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
             private var composingText = StringBuilder()
 
             override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean {
-                val newText = text.toString()
-                if (newText.length > composingText.length) {
-                    val newChars = newText.substring(composingText.length)
-                    sendToTerminal(newChars)
-                }
-                composingText.clear()
-                composingText.append(newText)
+                // Hold the composition until it is committed. Sending it as it
+                // grows duplicates/garble CJK and predictive input.
+                composingText.setLength(0)
+                composingText.append(text)
                 return true
             }
 
             override fun finishComposingText(): Boolean {
-                composingText.clear()
+                if (composingText.isNotEmpty()) {
+                    sendToTerminal(composingText.toString())
+                    composingText.setLength(0)
+                }
                 return true
             }
 
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
-                val committed = text.toString()
-                if (composingText.isNotEmpty()) {
-                    composingText.clear()
-                } else {
-                    sendToTerminal(committed)
-                }
+                composingText.setLength(0)
+                sendToTerminal(text.toString())
                 return true
             }
 
@@ -433,21 +484,11 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     onActivityCallback()
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_ENTER -> {
-                            if (engineHandle != 0L && !RinLib.isAlive(engineHandle)) {
-                                onCloseCallback()
-                                return true
-                            }
-                            onInputCallback("\r".toByteArray())
-                            invalidate()
-                            return true
-                        }
-                        KeyEvent.KEYCODE_DEL -> {
-                            onInputCallback(byteArrayOf(0x7F))
-                            invalidate()
-                            return true
-                        }
+                    val bytes = encodeKey(event.keyCode, event)
+                    if (bytes != null) {
+                        onInputCallback(bytes)
+                        invalidate()
+                        return true
                     }
                     val unicodeChar = event.unicodeChar
                     if (unicodeChar != 0) {
@@ -468,24 +509,116 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         }
     }
 
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            if (imm.isActive) {
+                imm.hideSoftInputFromWindow(windowToken, 0)
+                return true
+            }
+            onInputCallback(byteArrayOf(0x1B))
+            invalidate()
+            return true
+        }
+        return super.onKeyPreIme(keyCode, event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        onActivityCallback()
-        val data = when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP    -> byteArrayOf(0x1B, 0x5B, 0x41)
-            KeyEvent.KEYCODE_DPAD_DOWN  -> byteArrayOf(0x1B, 0x5B, 0x42)
-            KeyEvent.KEYCODE_DPAD_RIGHT -> byteArrayOf(0x1B, 0x5B, 0x43)
-            KeyEvent.KEYCODE_DPAD_LEFT  -> byteArrayOf(0x1B, 0x5B, 0x44)
-            KeyEvent.KEYCODE_TAB        -> "\t".toByteArray()
-            else -> null
+        if (event == null) return super.onKeyDown(keyCode, event)
+        if (event.repeatCount == 0) onActivityCallback()
+
+        val bytes = encodeKey(keyCode, event)
+        if (bytes != null) {
+            onInputCallback(bytes)
+            invalidate()
+            return true
         }
 
-        if (data != null) {
-            onInputCallback(data)
+        // Ctrl+letter produces no unicodeChar on a hardware keyboard.
+        if (event.isCtrlPressed && keyCode in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z) {
+            onInputCallback(byteArrayOf((keyCode - KeyEvent.KEYCODE_A + 1).toByte()))
+            invalidate()
+            return true
+        }
+
+        // Hardware keyboards deliver printable characters as key events, not
+        // through the InputConnection. Without this, no letter ever reaches the
+        // PTY from a physical keyboard or adb `input text`.
+        val unicode = event.unicodeChar
+        if (unicode != 0 && !event.isCtrlPressed && Character.isValidCodePoint(unicode)) {
+            val encoded = String(Character.toChars(unicode)).toByteArray()
+            onInputCallback(if (event.isAltPressed) byteArrayOf(0x1B) + encoded else encoded)
             invalidate()
             return true
         }
 
         return super.onKeyDown(keyCode, event)
+    }
+
+    private fun encodeKey(keyCode: Int, event: KeyEvent?): ByteArray? {
+        val appCursor = engineHandle != 0L && RinLib.hasApplicationCursorKeys(engineHandle)
+        val ctrl = event?.isCtrlPressed == true
+        val alt = event?.isAltPressed == true
+        val shift = event?.isShiftPressed == true
+        val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+
+        val arrows = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+            keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+            keyCode == KeyEvent.KEYCODE_MOVE_HOME ||
+            keyCode == KeyEvent.KEYCODE_MOVE_END
+
+        fun csi(final: Char): ByteArray = when {
+            mod > 1 -> "\u001b[1;$mod$final".toByteArray()
+            appCursor -> "\u001bO$final".toByteArray()
+            else -> "\u001b[$final".toByteArray()
+        }
+
+        fun tilde(n: Int): ByteArray =
+            if (mod > 1) "\u001b[$n;$mod~".toByteArray() else "\u001b[$n~".toByteArray()
+
+        fun fn(final: Char, tildeN: Int = 0): ByteArray = when {
+            tildeN > 0 -> tilde(tildeN)
+            mod > 1 -> "\u001b[1;$mod$final".toByteArray()
+            else -> "\u001bO$final".toByteArray()
+        }
+
+        val base = when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> csi('A')
+            KeyEvent.KEYCODE_DPAD_DOWN -> csi('B')
+            KeyEvent.KEYCODE_DPAD_RIGHT -> csi('C')
+            KeyEvent.KEYCODE_DPAD_LEFT -> csi('D')
+            KeyEvent.KEYCODE_MOVE_HOME -> csi('H')
+            KeyEvent.KEYCODE_MOVE_END -> csi('F')
+            KeyEvent.KEYCODE_PAGE_UP -> tilde(5)
+            KeyEvent.KEYCODE_PAGE_DOWN -> tilde(6)
+            KeyEvent.KEYCODE_INSERT -> tilde(2)
+            KeyEvent.KEYCODE_FORWARD_DEL -> tilde(3)
+            KeyEvent.KEYCODE_TAB ->
+                if (shift) byteArrayOf(0x1B, '['.code.toByte(), 'Z'.code.toByte())
+                else byteArrayOf(0x09)
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
+                byteArrayOf(0x0D)
+            KeyEvent.KEYCODE_DEL -> byteArrayOf(0x7F)
+            KeyEvent.KEYCODE_ESCAPE -> byteArrayOf(0x1B)
+            KeyEvent.KEYCODE_F1 -> fn('P')
+            KeyEvent.KEYCODE_F2 -> fn('Q')
+            KeyEvent.KEYCODE_F3 -> fn('R')
+            KeyEvent.KEYCODE_F4 -> fn('S')
+            KeyEvent.KEYCODE_F5 -> fn('P', 15)
+            KeyEvent.KEYCODE_F6 -> fn('Q', 17)
+            KeyEvent.KEYCODE_F7 -> fn('R', 18)
+            KeyEvent.KEYCODE_F8 -> fn('S', 19)
+            KeyEvent.KEYCODE_F9 -> fn('P', 20)
+            KeyEvent.KEYCODE_F10 -> fn('Q', 21)
+            KeyEvent.KEYCODE_F11 -> fn('R', 23)
+            KeyEvent.KEYCODE_F12 -> fn('S', 24)
+            else -> null
+        } ?: return null
+
+        if (!alt || arrows) return base
+        return byteArrayOf(0x1B) + base
     }
 
     private fun rgbToAnsiIndex(r: Int, g: Int, b: Int): Int? {
@@ -542,12 +675,30 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
 
         fgPaint.textSize = textPaint.textSize
 
+        val charW = cachedCharWidth
+        val lh = cachedLineHeight
+        if (charW <= 0f || lh <= 0f) return
+        val baselineY = lh - fgPaint.descent()
+        val schemeBg = scheme?.background ?: 0xFF0D0D0D.toInt()
+
+        val run = StringBuilder(256)
+        var runX = 0
+        var runFg = 0
+        var runBold = false
+        var runItalic = false
+        var runDim = false
+
         for (y in 0 until rows) {
             val cellData = RinLib.getCellDataOptimized(engineHandle, y)
             if (cellData.isEmpty()) continue
 
             var xPos = 0
             var i = 0
+            var bgStart = 0
+            var bgCount = 0
+            var bgAcc = 0
+            run.setLength(0)
+
             while (i < cellData.size) {
                 val charFlags = cellData[i++]
                 val fgColorPacked = cellData[i++]
@@ -558,8 +709,7 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                 val isItalic = (charFlags and (1 shl 22)) != 0
                 val isDim = (charFlags and (1 shl 23)) != 0
                 val isWide = (charFlags and (1 shl 24)) != 0
-
-                val char = if (charCode == 0) " " else Character.toChars(charCode).concatToString()
+                val advance = if (isWide) 2 else 1
 
                 val fgR = (fgColorPacked shr 16) and 0xFF
                 val fgG = (fgColorPacked shr 8) and 0xFF
@@ -571,59 +721,90 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
 
                 val fgColor = rgbToAnsiIndex(fgR, fgG, fgB)?.let { getMonetColor(it) }
                     ?: Color.rgb(fgR, fgG, fgB)
-                val bgColor = rgbToAnsiIndex(bgR, bgG, bgB)?.let { getMonetColor(it) }
-                    ?: Color.rgb(bgR, bgG, bgB)
-
-                val schemeBg = scheme?.background ?: 0xFF0D0D0D.toInt()
 
                 if (isSelecting && isPositionInSelection(xPos, y)) {
+                    if (bgCount > 0) {
+                        drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
+                        bgCount = 0
+                    }
                     canvas.drawRect(
-                        xPos * charWidth,
-                        y * lineHeight,
-                        (xPos + 1) * charWidth,
-                        (y + 1) * lineHeight,
+                        xPos * charW,
+                        y * lh,
+                        (xPos + advance) * charW,
+                        (y + 1) * lh,
                         selectionPaint
                     )
-                } else if (bgColor != schemeBg && bgColor != Color.BLACK) {
-                    bgPaint.color = bgColor
-                    canvas.drawRect(
-                        xPos * charWidth,
-                        y * lineHeight,
-                        (xPos + 1) * charWidth,
-                        (y + 1) * lineHeight,
-                        bgPaint
-                    )
+                } else {
+                    val bgColor = rgbToAnsiIndex(bgR, bgG, bgB)?.let { getMonetColor(it) }
+                        ?: Color.rgb(bgR, bgG, bgB)
+                    if (bgColor != schemeBg && bgColor != Color.BLACK) {
+                        if (bgCount > 0 && bgAcc == bgColor) {
+                            bgCount += advance
+                        } else {
+                            if (bgCount > 0) drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
+                            bgStart = xPos
+                            bgCount = advance
+                            bgAcc = bgColor
+                        }
+                    } else if (bgCount > 0) {
+                        drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
+                        bgCount = 0
+                    }
                 }
 
-                fgPaint.color = fgColor
-                fgPaint.isFakeBoldText = isBold
-                fgPaint.textSkewX = if (isItalic) -0.25f else 0f
-                fgPaint.alpha = if (isDim) 150 else 255
+                // Runs are pure printable ASCII with one style: their advance is
+                // exactly one cell, so the whole run can be drawn in one call.
+                val canBatch = charCode in 0x20..0x7E && !isWide &&
+                    (run.isEmpty() || (fgColor == runFg && isBold == runBold &&
+                        isItalic == runItalic && isDim == runDim))
 
-                if (char != " ") {
-                    canvas.drawText(
-                        char,
-                        xPos * charWidth,
-                        (y + 1) * lineHeight - fgPaint.descent(),
-                        fgPaint
-                    )
+                if (canBatch) {
+                    if (run.isEmpty()) {
+                        runX = xPos
+                        runFg = fgColor
+                        runBold = isBold
+                        runItalic = isItalic
+                        runDim = isDim
+                    }
+                    run.append(charCode.toChar())
+                } else {
+                    if (run.isNotEmpty()) {
+                        drawRun(canvas, run, runX, runFg, runBold, runItalic, runDim, charW, y * lh + baselineY)
+                        run.setLength(0)
+                    }
+                    if (charCode != 0 && charCode != ' '.code) {
+                        // Single glyph (CJK/wide, box drawing, emoji): one cell
+                        // origin, the glyph itself spans the extra column.
+                        drawRun(
+                            canvas, Character.toChars(charCode).concatToString(), xPos,
+                            fgColor, isBold, isItalic, isDim, charW, y * lh + baselineY
+                        )
+                    }
                 }
-                xPos += if (isWide) 2 else 1
+
+                xPos += advance
+            }
+
+            if (bgCount > 0) drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
+            if (run.isNotEmpty()) {
+                drawRun(canvas, run, runX, runFg, runBold, runItalic, runDim, charW, y * lh + baselineY)
             }
         }
 
-        if (cursorVisibleProvider() && !isSelecting) {
+        if (cursorVisibleProvider() && !isSelecting &&
+            (engineHandle == 0L || RinLib.isCursorVisible(engineHandle))
+        ) {
             val cx = RinLib.getCursorX(engineHandle)
             val cy = RinLib.getCursorY(engineHandle)
             if (cx < cols && cy < rows) {
                 cursorPaint.color = scheme?.cursor ?: Color.WHITE
                 cursorPaint.alpha = 255
-                val cursorHeight = lineHeight * 0.15f
-                val baseY = (cy + 1) * lineHeight
+                val cursorHeight = lh * 0.15f
+                val baseY = (cy + 1) * lh
                 canvas.drawRect(
-                    cx * charWidth,
+                    cx * charW,
                     baseY - cursorHeight,
-                    cx * charWidth + charWidth,
+                    cx * charW + charW,
                     baseY,
                     cursorPaint
                 )

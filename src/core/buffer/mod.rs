@@ -29,6 +29,8 @@ pub struct TerminalBuffer {
     focus_events: bool,
     origin_mode: bool,
     auto_wrap_mode: bool,
+    show_cursor: bool,
+    application_cursor_keys: bool,
     pending_clipboard: Vec<String>,
 }
 
@@ -60,6 +62,8 @@ impl TerminalBuffer {
             focus_events: false,
             origin_mode: false,
             auto_wrap_mode: true,
+            show_cursor: true,
+            application_cursor_keys: false,
             pending_clipboard: Vec::new(),
         }
     }
@@ -90,6 +94,14 @@ impl TerminalBuffer {
 
     pub fn focus_events_enabled(&self) -> bool {
         self.focus_events
+    }
+
+    pub fn show_cursor(&self) -> bool {
+        self.show_cursor
+    }
+
+    pub fn application_cursor_keys(&self) -> bool {
+        self.application_cursor_keys
     }
 
     pub fn drain_content_clipboard(&mut self) -> Vec<String> {
@@ -337,7 +349,11 @@ impl TerminalBuffer {
             Command::ClearAllTabStops => {
                 self.tab_stops.fill(false);
             }
-            Command::ShowCursor | Command::HideCursor => {}
+            Command::ShowCursor => self.show_cursor = true,
+            Command::HideCursor => self.show_cursor = false,
+            Command::SetApplicationCursorKeys(enabled) => {
+                self.application_cursor_keys = enabled
+            }
             Command::DeviceAttributeQuery => {
                 self.pending_responses.push(b"\x1b[?1;2c".to_vec());
             }

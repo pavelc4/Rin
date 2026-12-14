@@ -21,7 +21,6 @@ import com.rin.RinPermStorage
 import com.rin.permission.StoragePermissionHelper
 import com.rin.terminal.SessionManager
 import com.rin.ui.components.ExtraKeysBar
-import com.rin.ui.components.HelpDialog
 import com.rin.ui.components.SessionDialog
 import com.rin.ui.components.TerminalSurface
 import java.io.File
@@ -35,10 +34,14 @@ fun TerminalScreen(
     var keyRepeating by remember { mutableStateOf(false) }
     var terminalView by remember { mutableStateOf<View?>(null) }
     var showSessionDialog by remember { mutableStateOf(false) }
-    var showHelpDialog by remember { mutableStateOf(false) }
-    var inputBuffer by remember { mutableStateOf("") }
 
     val context = LocalContext.current
+    var shellPref by remember {
+        mutableStateOf(
+            context.getSharedPreferences("rin_prefs", android.content.Context.MODE_PRIVATE)
+                .getString("default_shell", "fish") ?: "fish"
+        )
+    }
     val activeSession = sessionManager.activeSession
     val engineHandle = activeSession?.engineHandle ?: 0L
 
@@ -93,43 +96,7 @@ fun TerminalScreen(
                 .weight(1f),
             onInput = { data ->
                 if (engineHandle != 0L) {
-                    val input = String(data, Charsets.UTF_8)
-                    var shouldSendToPty = true
-
-                    // Update buffer
-                    if (input.contains("\r") || input.contains("\n")) {
-                        val command = inputBuffer.trim()
-
-                        if (command.lowercase() == "help") {
-                            shouldSendToPty = false
-                            
-                            val backspaces = "\b".repeat(command.length)
-                            val spaces = " ".repeat(command.length)
-                            val clearCommand = backspaces + spaces + backspaces
-                            RinLib.write(engineHandle, clearCommand.toByteArray())
-                            
-                            showHelpDialog = true
-                            inputBuffer = ""
-                        }
-                        else if (command.lowercase() == "exit" || command.lowercase() == "quit") {
-                            shouldSendToPty = false
-                            (context as? Activity)?.finishAffinity()
-                            inputBuffer = ""
-                        }
-                        else {
-                            inputBuffer = ""
-                        }
-                    } else if (input.contains("\u007F") || input.contains("\b")) {
-                        if (inputBuffer.isNotEmpty()) {
-                            inputBuffer = inputBuffer.dropLast(1)
-                        }
-                    } else if (input.all { it.isLetterOrDigit() || it.isWhitespace() || it in "!@#$%^&*()_+-=[]{}|;':\",./<>?" }) {
-                        inputBuffer += input
-                    }
-                    // Send to PTY 
-                    if (shouldSendToPty) {
-                        RinLib.write(engineHandle, data)
-                    }
+                    RinLib.write(engineHandle, data)
                 }
             },
             onViewReady = { view -> terminalView = view },
@@ -141,7 +108,16 @@ fun TerminalScreen(
         ExtraKeysBar(
             onKeyPress = { code ->
                 if (engineHandle != 0L) {
-                    RinLib.write(engineHandle, code.toByteArray())
+                    // Extra-key arrows must follow DECCKM like a real keyboard.
+                    val payload = if (RinLib.hasApplicationCursorKeys(engineHandle) &&
+                        code.length == 3 && code[0] == '\u001b' && code[1] == '[' &&
+                        code[2] in "ABCDHF"
+                    ) {
+                        "\u001bO" + code[2]
+                    } else {
+                        code
+                    }
+                    RinLib.write(engineHandle, payload.toByteArray())
                     terminalView?.invalidate()
                 }
             },
@@ -149,15 +125,18 @@ fun TerminalScreen(
                 ctrlPressed = active
             },
             onPaste = {
-                (terminalView as? com.rin.ui.components.TerminalCanvasView)?.let { view ->
-                    val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    val clip = clipboardManager.primaryClip
-                    if (clip != null && clip.itemCount > 0) {
-                        val text = clip.getItemAt(0).text?.toString()
-                        if (text != null && engineHandle != 0L) {
-                            RinLib.write(engineHandle, text.toByteArray())
-                            terminalView?.invalidate()
+                val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                val clip = clipboardManager.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    val text = clip.getItemAt(0).text?.toString()
+                    if (text != null && engineHandle != 0L) {
+                        val payload = if (RinLib.isBracketedPaste(engineHandle)) {
+                            "\u001b[200~$text\u001b[201~"
+                        } else {
+                            text
                         }
+                        RinLib.write(engineHandle, payload.toByteArray())
+                        terminalView?.invalidate()
                     }
                 }
             },
@@ -189,13 +168,13 @@ fun TerminalScreen(
             },
             onRenameSession = { index, newName ->
                 sessionManager.renameSession(index, newName)
+            },
+            shell = shellPref,
+            onSelectShell = { name ->
+                shellPref = name
+                context.getSharedPreferences("rin_prefs", android.content.Context.MODE_PRIVATE)
+                    .edit().putString("default_shell", name).apply()
             }
-        )
-    }
-
-    if (showHelpDialog) {
-        HelpDialog(
-            onDismiss = { showHelpDialog = false }
         )
     }
 }

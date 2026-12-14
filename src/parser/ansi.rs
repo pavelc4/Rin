@@ -66,6 +66,7 @@ pub enum Command {
     SetFocusEvents(bool),
     SetOriginMode(bool),
     SetAutoWrapMode(bool),
+    SetApplicationCursorKeys(bool),
     CopyToClipboard(String),
     MoveCursorToRow(usize),
     MoveCursorToColumn(usize),
@@ -398,6 +399,9 @@ impl AnsiPerformer {
             (2004, 'l') => self.commands.push(Command::SetBracketedPaste(false)),
             (25, 'h') => self.commands.push(Command::ShowCursor),
             (25, 'l') => self.commands.push(Command::HideCursor),
+            // Application Cursor Keys (DECCKM)
+            (1, 'h') => self.commands.push(Command::SetApplicationCursorKeys(true)),
+            (1, 'l') => self.commands.push(Command::SetApplicationCursorKeys(false)),
             // Mouse modes
             (9, 'h') | (1000, 'h') => self
                 .commands

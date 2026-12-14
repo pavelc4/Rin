@@ -5,8 +5,8 @@ object RinLib {
         System.loadLibrary("rin")
     }
 
-    external fun createEngine(width: Int, height: Int, fontSize: Float, homeDir: String, username: String, hasStoragePermission: Int): Long
-    external fun createRootEngine(width: Int, height: Int, fontSize: Float, homeDir: String, username: String, hasStoragePermission: Int, suPath: String): Long
+    external fun createEngine(width: Int, height: Int, fontSize: Float, homeDir: String, username: String, hasStoragePermission: Int, prefix: String, shellPath: String): Long
+    external fun createRootEngine(width: Int, height: Int, fontSize: Float, homeDir: String, username: String, hasStoragePermission: Int, suPath: String, prefix: String, shellPath: String): Long
     external fun destroyEngine(handle: Long)
     external fun write(handle: Long, data: ByteArray): Int
     external fun writeToEngine(handle: Long, data: ByteArray): Int
@@ -22,4 +22,7 @@ object RinLib {
     external fun markAllDirty(handle: Long)
     external fun clearDirty(handle: Long)
     external fun isAlive(handle: Long): Boolean
+    external fun hasApplicationCursorKeys(handle: Long): Boolean
+    external fun isBracketedPaste(handle: Long): Boolean
+    external fun isCursorVisible(handle: Long): Boolean
 }

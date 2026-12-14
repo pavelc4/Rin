@@ -17,18 +17,34 @@ impl TerminalSession {
         font_size: f32,
         home_dir: &str,
         username: &str,
+        shell_path: &str,
+        prefix: &str,
         su_path: Option<&str>,
     ) -> anyhow::Result<Self> {
         let renderer = Box::new(AndroidRenderer::new(font_size));
         let engine = Arc::new(Mutex::new(TerminalEngine::new(width, height, renderer)));
 
-        let shell = su_path.unwrap_or("/system/bin/sh");
+        // Root sessions still need `su` as the entrypoint, but the chosen
+        // shell must be what actually runs inside it.
+        let (program, args) = match su_path {
+            Some(su) => {
+                let quoted = shell_path.replace('\'', r"'\''");
+                (
+                    su.to_string(),
+                    vec!["-c".to_string(), format!("exec '{quoted}'")],
+                )
+            }
+            None => (shell_path.to_string(), Vec::new()),
+        };
+
         let pty = Arc::new(Mutex::new(Pty::spawn(
-            shell,
+            &program,
+            &args,
             width as u16,
             height as u16,
             Some(home_dir),
             Some(username),
+            Some(prefix),
         )?));
 
         let pty_clone = pty.clone();

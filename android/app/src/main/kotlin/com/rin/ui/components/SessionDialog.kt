@@ -62,7 +62,9 @@ fun SessionDialog(
     onCreateSession: () -> Unit,
     onCreateRootSession: () -> Unit,
     onRemoveSession: (Int) -> Unit,
-    onRenameSession: (Int, String) -> Unit
+    onRenameSession: (Int, String) -> Unit,
+    shell: String = "fish",
+    onSelectShell: (String) -> Unit = {}
 ) {
     var renameIndex by remember { mutableStateOf(-1) }
     var renameText by remember { mutableStateOf("") }
@@ -241,6 +243,40 @@ fun SessionDialog(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Default Shell",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("fish", "zsh", "bash", "mksh").forEach { name ->
+                    val selected = name == shell
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectShell(name) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = name,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }

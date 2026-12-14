@@ -12,10 +12,12 @@ pub struct Pty {
 impl Pty {
     pub fn spawn(
         shell: &str,
+        args: &[String],
         cols: u16,
         rows: u16,
         home_dir: Option<&str>,
         username: Option<&str>,
+        prefix: Option<&str>,
     ) -> Result<Self> {
         let pty_system = native_pty_system();
 
@@ -29,7 +31,28 @@ impl Pty {
         let pair = pty_system.openpty(size).context("Failed to open pty")?;
 
         let mut cmd = CommandBuilder::new(shell);
+        cmd.args(args);
         cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+
+        if let Some(prefix) = prefix {
+            let bin = format!("{prefix}/usr/bin");
+            let lib = format!("{prefix}/usr/lib");
+            let tmp = format!("{prefix}/tmp");
+            let path = format!("{bin}:/system/bin:/system/xbin:/system/sbin");
+
+            cmd.env("PATH", &path);
+            cmd.env("LD_LIBRARY_PATH", &lib);
+            cmd.env("PREFIX", prefix);
+            cmd.env("TMPDIR", &tmp);
+            cmd.env("SHELL", shell);
+
+            // Termux's ncurses ships its own database; bionic has none.
+            let terminfo = format!("{prefix}/share/terminfo");
+            if std::path::Path::new(&terminfo).is_dir() {
+                cmd.env("TERMINFO", terminfo);
+            }
+        }
 
         if let Some(home) = home_dir {
             cmd.env("HOME", home);

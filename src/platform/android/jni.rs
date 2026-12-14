@@ -85,12 +85,12 @@ fn create_banner(
     if is_root {
         banner.push_str(concat!(
             " \x1b[31m\x1b[1mROOT SESSION\x1b[0m\r\n",
-            " \x1b[33mType '\x1b[1mhelp\x1b[0m\x1b[33m' for available commands\x1b[0m\r\n",
+            " \x1b[33mType '\x1b[1mrpkg -h\x1b[0m\x1b[33m' for the package manager\x1b[0m\r\n",
             "\r\n",
         ));
     } else {
         banner.push_str(concat!(
-            " \x1b[33mType '\x1b[1mhelp\x1b[0m\x1b[33m' for available commands\x1b[0m\r\n",
+            " \x1b[33mType '\x1b[1mrpkg -h\x1b[0m\x1b[33m' for the package manager\x1b[0m\r\n",
             "\r\n",
         ));
     }
@@ -108,6 +108,8 @@ fn create_engine_inner(
     has_storage_permission: bool,
     is_root: bool,
     su_path: Option<&str>,
+    prefix: &str,
+    shell_path: &str,
 ) -> Result<jlong, anyhow::Error> {
     ensure_logger();
 
@@ -133,6 +135,8 @@ fn create_engine_inner(
         font_size,
         home_dir,
         username_str,
+        shell_path,
+        prefix,
         su_path,
     )?;
 
@@ -158,9 +162,13 @@ pub extern "system" fn Java_com_rin_RinLib_createEngine(
     home_dir: JString,
     username: JString,
     has_storage_permission: jint,
+    prefix: JString,
+    shell_path: JString,
 ) -> jlong {
     let home_dir_str = get_jstring(&mut env, &home_dir);
     let username_str = get_jstring(&mut env, &username);
+    let prefix_str = get_jstring(&mut env, &prefix);
+    let shell_path_str = get_jstring(&mut env, &shell_path);
     match create_engine_inner(
         width,
         height,
@@ -170,6 +178,8 @@ pub extern "system" fn Java_com_rin_RinLib_createEngine(
         has_storage_permission != 0,
         false,
         None,
+        &prefix_str,
+        &shell_path_str,
     ) {
         Ok(handle) => handle,
         Err(e) => {
@@ -190,10 +200,14 @@ pub extern "system" fn Java_com_rin_RinLib_createRootEngine(
     username: JString,
     has_storage_permission: jint,
     su_path: JString,
+    prefix: JString,
+    shell_path: JString,
 ) -> jlong {
     let home_dir_str = get_jstring(&mut env, &home_dir);
     let username_str = get_jstring(&mut env, &username);
     let su_path_str = get_jstring(&mut env, &su_path);
+    let prefix_str = get_jstring(&mut env, &prefix);
+    let shell_path_str = get_jstring(&mut env, &shell_path);
     match create_engine_inner(
         width,
         height,
@@ -203,6 +217,8 @@ pub extern "system" fn Java_com_rin_RinLib_createRootEngine(
         has_storage_permission != 0,
         true,
         Some(&su_path_str),
+        &prefix_str,
+        &shell_path_str,
     ) {
         Ok(handle) => handle,
         Err(e) => {
@@ -522,4 +538,46 @@ pub extern "system" fn Java_com_rin_RinLib_isAlive(
         session.is_alive.load(std::sync::atomic::Ordering::SeqCst)
     })
     .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rin_RinLib_hasApplicationCursorKeys(
+    _env: EnvUnowned,
+    _class: JClass,
+    handle: jlong,
+) -> bool {
+    with_session(handle, |session| {
+        let buffer = session.get_buffer();
+        let engine = buffer.lock().unwrap();
+        engine.buffer().application_cursor_keys()
+    })
+    .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rin_RinLib_isBracketedPaste(
+    _env: EnvUnowned,
+    _class: JClass,
+    handle: jlong,
+) -> bool {
+    with_session(handle, |session| {
+        let buffer = session.get_buffer();
+        let engine = buffer.lock().unwrap();
+        engine.buffer().is_bracketed_paste()
+    })
+    .unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rin_RinLib_isCursorVisible(
+    _env: EnvUnowned,
+    _class: JClass,
+    handle: jlong,
+) -> bool {
+    with_session(handle, |session| {
+        let buffer = session.get_buffer();
+        let engine = buffer.lock().unwrap();
+        engine.buffer().show_cursor()
+    })
+    .unwrap_or(true)
 }
