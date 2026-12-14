@@ -136,6 +136,9 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
 
     private var cols = 80
     private var rows = 24
+    private var sentCols = 0
+    private var sentRows = 0
+    private var resizedHandle = 0L
 
     private val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
@@ -157,9 +160,18 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         private const val MENU_SELECT_ALL = 3
     }
 
+    // Bundled Nerd Font so the starship/eza icon glyphs render instead of tofu.
+    private val terminalTypeface: Typeface by lazy {
+        try {
+            Typeface.createFromAsset(context.assets, "fonts/JetBrainsMonoNerdFontMono-Regular.ttf")
+        } catch (_: Exception) {
+            Typeface.MONOSPACE
+        }
+    }
+
     private val textPaint = Paint().apply {
         color = Color.WHITE
-        typeface = Typeface.MONOSPACE
+        typeface = terminalTypeface
         isAntiAlias = true
         isSubpixelText = true
     }
@@ -170,7 +182,7 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
     }
     private val bgPaint = Paint()
     private val fgPaint = Paint().apply {
-        typeface = Typeface.MONOSPACE
+        typeface = terminalTypeface
         isAntiAlias = true
         isSubpixelText = true
     }
@@ -231,6 +243,7 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
 
     override fun onDetachedFromWindow() {
         removeCallbacks(dirtyPoller)
+        removeCallbacks(resizeRunnable)
         super.onDetachedFromWindow()
     }
 
@@ -289,14 +302,30 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         handleResize()
     }
 
-    fun handleResize() {
+    private val resizeRunnable = Runnable {
         if (width > 0 && height > 0 && charWidth > 0 && lineHeight > 0) {
-            cols = (width / charWidth).toInt().coerceAtLeast(1)
-            rows = (height / lineHeight).toInt().coerceAtLeast(1)
-            if (engineHandle != 0L) {
-                RinLib.resize(engineHandle, cols, rows)
+            val newCols = (width / charWidth).toInt().coerceAtLeast(1)
+            val newRows = (height / lineHeight).toInt().coerceAtLeast(1)
+            if (engineHandle != 0L &&
+                (newCols != sentCols || newRows != sentRows || engineHandle != resizedHandle)
+            ) {
+                sentCols = newCols
+                sentRows = newRows
+                resizedHandle = engineHandle
+                cols = newCols
+                rows = newRows
+                RinLib.resize(engineHandle, newCols, newRows)
             }
         }
+    }
+
+    fun handleResize() {
+        removeCallbacks(resizeRunnable)
+        // The IME animates the window height over dozens of frames. Resizing the
+        // PTY on every frame makes the shell repaint its prompt dozens of times
+        // (fish redraws it at a shifted row each time), so only the settled size
+        // is pushed to the native side.
+        postDelayed(resizeRunnable, 120)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {

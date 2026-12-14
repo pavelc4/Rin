@@ -187,7 +187,7 @@ fun HelpDialog(
                     }
                 }
                 
-                Divider()
+                HorizontalDivider()
                 
                 LazyColumn(
                     modifier = Modifier
