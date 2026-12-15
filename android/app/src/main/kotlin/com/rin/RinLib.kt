@@ -25,4 +25,6 @@ object RinLib {
     external fun hasApplicationCursorKeys(handle: Long): Boolean
     external fun isBracketedPaste(handle: Long): Boolean
     external fun isCursorVisible(handle: Long): Boolean
+    external fun getScrollOffset(handle: Long): Int
+    external fun scrollBy(handle: Long, delta: Int): Int
 }

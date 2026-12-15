@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -30,6 +31,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.rin.RinLib
 import com.rin.ui.theme.TerminalColorScheme
 import com.rin.ui.theme.rememberTerminalColorScheme
+import kotlin.math.abs
 
 @Composable
 fun TerminalSurface(
@@ -141,6 +143,14 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
     private var resizedHandle = 0L
 
     private val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    // Scrollback drag
+    private var isScrolling = false
+    private var scrollDownX = 0f
+    private var scrollDownY = 0f
+    private var scrollLastY = 0f
+    private var scrollAccum = 0f
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
 
     // Text selection
     private var isSelecting = false
@@ -332,8 +342,14 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         scaleDetector.onTouchEvent(event)
         if (scaleDetector.isInProgress) return true
 
-        when (event.action) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                isScrolling = false
+                scrollAccum = 0f
+                scrollDownX = event.x
+                scrollDownY = event.y
+                scrollLastY = event.y
+
                 val x = (event.x / charWidth).toInt().coerceIn(0, cols - 1)
                 val y = (event.y / lineHeight).toInt().coerceIn(0, rows - 1)
 
@@ -348,11 +364,34 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                 }
 
                 requestFocus()
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (event.eventTime - event.downTime > 300) {
+                val dy = event.y - scrollDownY
+                val dx = event.x - scrollDownX
+
+                if (!isSelecting && !isScrolling && abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                    // Vertical drag walks through the scrollback instead of
+                    // sweeping a selection.
+                    isScrolling = true
+                    scrollLastY = event.y
+                    scrollAccum = 0f
+                }
+
+                if (isScrolling) {
+                    // Content follows the finger: dragging down reveals older
+                    // lines, dragging up returns to the prompt.
+                    scrollAccum += event.y - scrollLastY
+                    scrollLastY = event.y
+                    val lh = lineHeight
+                    if (lh > 0f && abs(scrollAccum) >= lh) {
+                        val lines = (scrollAccum / lh).toInt()
+                        scrollAccum -= lines * lh
+                        if (engineHandle != 0L) {
+                            RinLib.scrollBy(engineHandle, lines)
+                            invalidate()
+                        }
+                    }
+                } else if (event.eventTime - event.downTime > 300) {
                     isSelecting = true
                     val x = (event.x / charWidth).toInt().coerceIn(0, cols - 1)
                     val y = (event.y / lineHeight).toInt().coerceIn(0, rows - 1)
@@ -362,9 +401,22 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (isSelecting) {
+                if (isScrolling) {
+                    isScrolling = false
+                } else if (isSelecting) {
                     showContextMenu()
-                    return true
+                } else {
+                    // Tap: back to the prompt, then show the keyboard. Done on
+                    // release so a scroll gesture does not raise the IME.
+                    if (engineHandle != 0L) {
+                        val offset = RinLib.getScrollOffset(engineHandle)
+                        if (offset > 0) {
+                            RinLib.scrollBy(engineHandle, -offset)
+                            invalidate()
+                        }
+                    }
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
         }
@@ -820,8 +872,8 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
             }
         }
 
-        if (cursorVisibleProvider() && !isSelecting &&
-            (engineHandle == 0L || RinLib.isCursorVisible(engineHandle))
+        if (cursorVisibleProvider() && !isSelecting && RinLib.getScrollOffset(engineHandle) == 0 &&
+            RinLib.isCursorVisible(engineHandle)
         ) {
             val cx = RinLib.getCursorX(engineHandle)
             val cy = RinLib.getCursorY(engineHandle)

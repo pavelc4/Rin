@@ -278,7 +278,7 @@ class MainActivity : ComponentActivity() {
         installShellConfigs(homeDir, getStoredUsername(this) ?: "user")
         val darkTheme = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
-        StarshipConfig.write(homeDir, rinColorScheme(this, darkTheme))
+        StarshipConfig.write(homeDir, rinColorScheme(this, darkTheme), getStoredUsername(this) ?: "user")
         startTerminalService()
 
         setContent {
@@ -286,8 +286,10 @@ class MainActivity : ComponentActivity() {
 
             RinTheme {
                 val scheme = MaterialTheme.colorScheme
-                LaunchedEffect(scheme) {
-                    withContext(Dispatchers.IO) { StarshipConfig.write(homeDir, scheme) }
+                LaunchedEffect(scheme, username) {
+                    withContext(Dispatchers.IO) {
+                        StarshipConfig.write(homeDir, scheme, username ?: "user")
+                    }
                 }
                 val surfaceColor = scheme.surface.toArgb()
                 SideEffect {

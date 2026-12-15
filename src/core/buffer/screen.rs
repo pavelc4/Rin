@@ -29,6 +29,19 @@ impl TerminalBuffer {
         self.scrollback.get(index).map(|v| v.as_slice())
     }
 
+    /// Row `y` of the viewport: scrollback rows first while the user has
+    /// scrolled up, then the screen rows.
+    pub fn viewport_row(&self, y: usize) -> Option<&[Cell]> {
+        let offset = self.scroll_offset;
+        if offset == 0 {
+            self.grid.row(y)
+        } else if y < offset {
+            self.scrollback_row(self.scrollback.len() - offset + y)
+        } else {
+            self.grid.row(y - offset)
+        }
+    }
+
     pub fn set_scrollback_limit(&mut self, limit: usize) {
         self.scrollback_limit = limit;
         while self.scrollback.len() > limit {
@@ -56,12 +69,23 @@ impl TerminalBuffer {
             // move the row offset. Shifting the cells instead costs a screen
             // copy per emitted line, which stalls the UI thread on the engine
             // lock while a command floods the terminal.
+            let was_scrolled = self.scroll_offset > 0;
             for y in 0..n {
                 let row = self.grid.row(y).map(|row| row.to_vec()).unwrap_or_default();
                 self.scrollback.push_back(row);
             }
+            let mut dropped = 0;
             while self.scrollback.len() > self.scrollback_limit {
                 self.scrollback.pop_front();
+                dropped += 1;
+            }
+            if was_scrolled {
+                // The offset counts back from the bottom, so rows arriving
+                // above the viewport must move it: otherwise the lines the
+                // user is reading scroll away while output keeps coming.
+                self.scroll_offset = (self.scroll_offset + n - dropped)
+                    .min(self.scrollback.len())
+                    .max(1);
             }
             self.grid.rotate_up(n);
             self.grid.clear_rows(bottom + 1 - n, bottom + 1);

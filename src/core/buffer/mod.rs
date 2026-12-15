@@ -551,6 +551,50 @@ mod tests {
         assert_eq!(row_text(&buffer, 3), "");
     }
 
+    fn viewport_text(buffer: &TerminalBuffer, y: usize) -> String {
+        let row = buffer.viewport_row(y).expect("row in range");
+        let text: String = row.iter().map(|cell| cell.character).collect();
+        text.trim_end().to_string()
+    }
+
+    #[test]
+    fn scrolling_back_walks_into_the_scrollback() {
+        let mut buffer = TerminalBuffer::new(4, 3);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"a\r\nb\r\nc\r\nd\r\ne");
+
+        buffer.scroll_by(1);
+        assert_eq!(viewport_text(&buffer, 0), "b");
+        assert_eq!(viewport_text(&buffer, 1), "c");
+        assert_eq!(viewport_text(&buffer, 2), "d");
+
+        buffer.scroll_by(1);
+        assert_eq!(viewport_text(&buffer, 0), "a");
+        assert_eq!(viewport_text(&buffer, 1), "b");
+        assert_eq!(viewport_text(&buffer, 2), "c");
+
+        // Cannot scroll past the oldest row.
+        buffer.scroll_by(-5);
+        assert_eq!(buffer.scroll_offset(), 0);
+        assert_eq!(viewport_text(&buffer, 0), "c");
+    }
+
+    #[test]
+    fn new_output_keeps_a_scrolled_view_anchored() {
+        let mut buffer = TerminalBuffer::new(4, 3);
+        let mut parser = AnsiParser::new();
+        feed(&mut buffer, &mut parser, b"a\r\nb\r\nc\r\nd\r\ne");
+        buffer.scroll_by(1);
+
+        feed(&mut buffer, &mut parser, b"\r\nf");
+
+        // The rows the user is reading stay put while output keeps arriving.
+        assert_eq!(buffer.scroll_offset(), 2);
+        assert_eq!(viewport_text(&buffer, 0), "b");
+        assert_eq!(viewport_text(&buffer, 1), "c");
+        assert_eq!(viewport_text(&buffer, 2), "d");
+    }
+
     #[test]
     fn scrolling_inside_a_scroll_region_keeps_scrollback_untouched() {
         let mut buffer = TerminalBuffer::new(4, 4);

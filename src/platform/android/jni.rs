@@ -247,6 +247,10 @@ pub extern "system" fn Java_com_rin_RinLib_write(
 ) -> jint {
     let outcome = env.with_env(|env| env.convert_byte_array(&data));
     let bytes: Vec<u8> = outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    // Typing means "take me back to the prompt", like Termux.
+    with_session(handle, |session| {
+        session.get_buffer().lock().unwrap().buffer_mut().scroll_to_bottom()
+    });
     with_session(handle, |session| match session.write(&bytes) {
         Ok(_) => 0,
         Err(e) => {
@@ -412,6 +416,46 @@ pub extern "system" fn Java_com_rin_RinLib_getCellData<'local>(
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
+fn encode_row(row: &[crate::core::cell::Cell]) -> Vec<i32> {
+    let mut data = Vec::with_capacity(row.len() * 3);
+    for cell in row.iter() {
+        if cell.wide_spacer {
+            continue;
+        }
+
+        let style = &cell.style;
+        let (fg, bg) = if style.reverse {
+            (&style.bg, &style.fg)
+        } else {
+            (&style.fg, &style.bg)
+        };
+
+        let mut char_flags = (cell.character as u32) & 0x001F_FFFF;
+        if style.bold {
+            char_flags |= 1 << 21;
+        }
+        if style.italic {
+            char_flags |= 1 << 22;
+        }
+        if style.dim {
+            char_flags |= 1 << 23;
+        }
+        if cell.wide {
+            char_flags |= 1 << 24;
+        }
+
+        let fg_packed = ((fg.r as u32) << 16) | ((fg.g as u32) << 8) | (fg.b as u32);
+        let bg_packed = ((bg.r as u32) << 16) | ((bg.g as u32) << 8) | (bg.b as u32);
+
+        data.push(char_flags as i32);
+        data.push(fg_packed as i32);
+        data.push(bg_packed as i32);
+    }
+    data
+}
+
+/// Fetches viewport row `y`, which is a scrollback row while the user has
+/// scrolled up and a grid row otherwise.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_rin_RinLib_getCellDataOptimized<'local>(
     mut env: EnvUnowned<'local>,
@@ -423,44 +467,7 @@ pub extern "system" fn Java_com_rin_RinLib_getCellDataOptimized<'local>(
         let buffer = session.get_buffer();
         let engine = buffer.lock().unwrap();
         let buffer = engine.buffer();
-        let grid = buffer.grid();
-        grid.row(y as usize).map(|row| {
-            let mut data = Vec::with_capacity(row.len() * 3);
-            for cell in row.iter() {
-                if cell.wide_spacer {
-                    continue;
-                }
-
-                let style = &cell.style;
-                let (fg, bg) = if style.reverse {
-                    (&style.bg, &style.fg)
-                } else {
-                    (&style.fg, &style.bg)
-                };
-
-                let mut char_flags = (cell.character as u32) & 0x001F_FFFF;
-                if style.bold {
-                    char_flags |= 1 << 21;
-                }
-                if style.italic {
-                    char_flags |= 1 << 22;
-                }
-                if style.dim {
-                    char_flags |= 1 << 23;
-                }
-                if cell.wide {
-                    char_flags |= 1 << 24;
-                }
-
-                let fg_packed = ((fg.r as u32) << 16) | ((fg.g as u32) << 8) | (fg.b as u32);
-                let bg_packed = ((bg.r as u32) << 16) | ((bg.g as u32) << 8) | (bg.b as u32);
-
-                data.push(char_flags as i32);
-                data.push(fg_packed as i32);
-                data.push(bg_packed as i32);
-            }
-            data
-        })
+        buffer.viewport_row(y as usize).map(encode_row)
     })
     .flatten()
     .unwrap_or_default();
@@ -471,6 +478,37 @@ pub extern "system" fn Java_com_rin_RinLib_getCellDataOptimized<'local>(
         Ok(jarray)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rin_RinLib_scrollBy(
+    _env: EnvUnowned,
+    _class: JClass,
+    handle: jlong,
+    delta: jint,
+) -> jint {
+    with_session(handle, |session| {
+        let buffer = session.get_buffer();
+        let mut engine = buffer.lock().unwrap();
+        let buffer = engine.buffer_mut();
+        buffer.scroll_by(delta);
+        buffer.scroll_offset() as jint
+    })
+    .unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_rin_RinLib_getScrollOffset(
+    _env: EnvUnowned,
+    _class: JClass,
+    handle: jlong,
+) -> jint {
+    with_session(handle, |session| {
+        let buffer = session.get_buffer();
+        let engine = buffer.lock().unwrap();
+        engine.buffer().scroll_offset() as jint
+    })
+    .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
