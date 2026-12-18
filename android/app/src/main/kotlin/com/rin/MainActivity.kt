@@ -14,19 +14,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.toArgb
+import com.rin.data.RinPrefs
 import com.rin.permission.StoragePermissionHelper
 import com.rin.service.TerminalSessionService
 import com.rin.terminal.SessionManager
 import com.rin.terminal.StarshipConfig
 import com.rin.ui.screen.SetupScreen
 import com.rin.ui.screen.TerminalScreen
-import com.rin.ui.screen.getStoredUsername
 import com.rin.ui.theme.RinTheme
 import com.rin.ui.theme.rinColorScheme
 import java.io.File
@@ -270,19 +268,30 @@ class MainActivity : ComponentActivity() {
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
+    private fun syncStoragePermissionMarker() {
+        if (StoragePermissionHelper.hasSystemStoragePermission(this)) {
+            StoragePermissionHelper.setStoragePermissionGranted(this, true)
+            File(filesDir, ".storage_permission").writeText("granted")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         installPrebuiltBinaries()
+        syncStoragePermissionMarker()
         val homeDir = filesDir.resolve("home").also { it.mkdirs() }
-        installShellConfigs(homeDir, getStoredUsername(this) ?: "user")
+        installShellConfigs(homeDir, RinPrefs.username(this) ?: "user")
         val darkTheme = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
-        StarshipConfig.write(homeDir, rinColorScheme(this, darkTheme), getStoredUsername(this) ?: "user")
+        StarshipConfig.write(homeDir, rinColorScheme(this, darkTheme), RinPrefs.username(this) ?: "user")
         startTerminalService()
 
         setContent {
-            var username by remember { mutableStateOf(getStoredUsername(this)) }
+            var username by remember { mutableStateOf(RinPrefs.username(this)) }
 
             RinTheme {
                 val scheme = MaterialTheme.colorScheme
@@ -291,11 +300,6 @@ class MainActivity : ComponentActivity() {
                         StarshipConfig.write(homeDir, scheme, username ?: "user")
                     }
                 }
-                val surfaceColor = scheme.surface.toArgb()
-                SideEffect {
-                    window.statusBarColor = surfaceColor
-                    window.navigationBarColor = surfaceColor
-                }
                 if (username == null) {
                     SetupScreen(
                         onComplete = { name ->
@@ -303,12 +307,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onRequestStorage = { callback ->
                             RinPermStorage.requestStoragePermission(this@MainActivity) { granted ->
-                                if (granted) {
-                                    val permFile = File(filesDir, ".storage_permission")
-                                    permFile.writeText("granted")
-                                }
+                                if (granted) syncStoragePermissionMarker()
                                 callback(granted)
                             }
+                        },
+                        onCheckStorage = {
+                            val granted = StoragePermissionHelper.hasSystemStoragePermission(this@MainActivity)
+                            if (granted) syncStoragePermissionMarker()
+                            granted
                         }
                     )
                 } else {
@@ -337,6 +343,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncStoragePermissionMarker()
         val triggerFile = File(filesDir, ".rin_request_perm")
         if (triggerFile.exists()) {
             if (StoragePermissionHelper.hasSystemStoragePermission(this)) {
