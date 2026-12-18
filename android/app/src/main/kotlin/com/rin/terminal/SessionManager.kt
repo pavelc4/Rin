@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import com.rin.RinLib
+import com.rin.data.RinPrefs
 import com.rin.RootHelper
 import com.rin.permission.StoragePermissionHelper
 
@@ -21,13 +22,10 @@ class SessionManager(
     val activeSession: TerminalSession?
         get() = sessions.getOrNull(activeIndexState.intValue)
 
-    private var sessionCounter = 0
-
     private val prefix: String get() = context.filesDir.absolutePath
 
     private fun resolveShell(): String {
-        val prefs = context.getSharedPreferences("rin_prefs", Context.MODE_PRIVATE)
-        val name = prefs.getString("default_shell", "fish") ?: "fish"
+        val name = RinPrefs.defaultShell(context)
         if (name !in setOf("fish", "zsh", "bash", "mksh")) return "/system/bin/sh"
 
         val candidate = java.io.File(context.filesDir, "usr/bin/$name")
@@ -35,11 +33,11 @@ class SessionManager(
     }
 
     fun createSession(asRoot: Boolean = false): TerminalSession {
-        sessionCounter++
+        val rootAvailable = asRoot && RootHelper.isRootAvailable()
         val hasPermission = if (StoragePermissionHelper.isStoragePermissionGranted(context)) 1 else 0
         val shellPath = resolveShell()
 
-        val handle = if (asRoot && RootHelper.isRootAvailable()) {
+        val handle = if (rootAvailable) {
             val suPath = RootHelper.getSuPath() ?: "su"
             RinLib.createRootEngine(
                 80, 24, 14.0f,
@@ -60,11 +58,14 @@ class SessionManager(
                 shellPath
             )
         }
-        
+
+        val namePrefix = if (rootAvailable) "Root" else "Session"
+        var n = 1
+        while (sessions.any { it.name == "$namePrefix $n" }) n++
         val session = TerminalSession(
-            name = if (asRoot) "Root $sessionCounter" else "Session $sessionCounter",
+            name = "$namePrefix $n",
             engineHandle = handle,
-            isRoot = asRoot && RootHelper.isRootAvailable()
+            isRoot = rootAvailable
         )
         sessions.add(session)
         activeIndexState.intValue = sessions.size - 1
