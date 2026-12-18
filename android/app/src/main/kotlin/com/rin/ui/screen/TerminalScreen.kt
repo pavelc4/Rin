@@ -3,6 +3,8 @@ package com.rin.ui.screen
 import android.app.Activity
 import android.os.FileObserver
 import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,14 +17,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
 import com.rin.RinLib
 import com.rin.RinPermStorage
+import com.rin.data.RinPrefs
 import com.rin.permission.StoragePermissionHelper
 import com.rin.terminal.SessionManager
 import com.rin.ui.components.ExtraKeysBar
 import com.rin.ui.components.SessionDialog
+import com.rin.ui.components.SupportSheet
 import com.rin.ui.components.TerminalSurface
+import com.rin.ui.update.OtaUpdateSheet
 import java.io.File
 
 @Composable
@@ -34,14 +40,12 @@ fun TerminalScreen(
     var keyRepeating by remember { mutableStateOf(false) }
     var terminalView by remember { mutableStateOf<View?>(null) }
     var showSessionDialog by remember { mutableStateOf(false) }
+    var screen by remember { mutableStateOf(RinScreen.None) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
+    var showSupportSheet by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-    var shellPref by remember {
-        mutableStateOf(
-            context.getSharedPreferences("rin_prefs", android.content.Context.MODE_PRIVATE)
-                .getString("default_shell", "fish") ?: "fish"
-        )
-    }
+    var shellPref by remember { mutableStateOf(RinPrefs.defaultShell(context)) }
     val activeSession = sessionManager.activeSession
     val engineHandle = activeSession?.engineHandle ?: 0L
 
@@ -81,72 +85,99 @@ fun TerminalScreen(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .systemBarsPadding()
-            .imePadding()
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        TerminalSurface(
-            engineHandle = engineHandle,
-            ctrlPressed = ctrlPressed,
-            cursorBlinkEnabled = !keyRepeating,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            onInput = { data ->
-                if (engineHandle != 0L) {
-                    RinLib.write(engineHandle, data)
-                }
-            },
-            onViewReady = { view -> terminalView = view },
-            onClose = {
-                sessionManager.removeSession(sessionManager.activeIndex)
-            }
-        )
-
-        ExtraKeysBar(
-            onKeyPress = { code ->
-                if (engineHandle != 0L) {
-                    // Extra-key arrows must follow DECCKM like a real keyboard.
-                    val payload = if (RinLib.hasApplicationCursorKeys(engineHandle) &&
-                        code.length == 3 && code[0] == '\u001b' && code[1] == '[' &&
-                        code[2] in "ABCDHF"
-                    ) {
-                        "\u001bO" + code[2]
-                    } else {
-                        code
-                    }
-                    RinLib.write(engineHandle, payload.toByteArray())
-                    terminalView?.invalidate()
-                }
-            },
-            onCtrlToggle = { active ->
-                ctrlPressed = active
-            },
-            onPaste = {
-                val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                val clip = clipboardManager.primaryClip
-                if (clip != null && clip.itemCount > 0) {
-                    val text = clip.getItemAt(0).text?.toString()
-                    if (text != null && engineHandle != 0L) {
-                        val payload = if (RinLib.isBracketedPaste(engineHandle)) {
-                            "\u001b[200~$text\u001b[201~"
-                        } else {
-                            text
+        when (screen) {
+            RinScreen.None -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                ) {
+                    TerminalSurface(
+                        engineHandle = engineHandle,
+                        ctrlPressed = ctrlPressed,
+                        cursorBlinkEnabled = !keyRepeating,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        onInput = { data ->
+                            if (engineHandle != 0L) {
+                                RinLib.write(engineHandle, data)
+                            }
+                        },
+                        onViewReady = { view -> terminalView = view },
+                        onClose = {
+                            sessionManager.removeSession(sessionManager.activeIndex)
                         }
-                        RinLib.write(engineHandle, payload.toByteArray())
-                        terminalView?.invalidate()
-                    }
+                    )
+
+                    ExtraKeysBar(
+                        onKeyPress = { code ->
+                            if (engineHandle != 0L) {
+                                // Extra-key arrows must follow DECCKM like a real keyboard.
+                                val payload = if (RinLib.hasApplicationCursorKeys(engineHandle) &&
+                                    code.length == 3 && code[0] == '\u001b' && code[1] == '[' &&
+                                    code[2] in "ABCDHF"
+                                ) {
+                                    "\u001bO" + code[2]
+                                } else {
+                                    code
+                                }
+                                RinLib.write(engineHandle, payload.toByteArray())
+                                terminalView?.invalidate()
+                            }
+                        },
+                        onCtrlToggle = { active ->
+                            ctrlPressed = active
+                        },
+                        onPaste = {
+                            val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            val clip = clipboardManager.primaryClip
+                            if (clip != null && clip.itemCount > 0) {
+                                val text = clip.getItemAt(0).text?.toString()
+                                if (text != null && engineHandle != 0L) {
+                                    val payload = if (RinLib.isBracketedPaste(engineHandle)) {
+                                        "\u001b[200~$text\u001b[201~"
+                                    } else {
+                                        text
+                                    }
+                                    RinLib.write(engineHandle, payload.toByteArray())
+                                    terminalView?.invalidate()
+                                }
+                            }
+                        },
+                        onRepeatStateChange = { repeating ->
+                            keyRepeating = repeating
+                        },
+                        sessionName = activeSession?.name ?: "No Session",
+                        onSessionButtonClick = { showSessionDialog = true },
+                        onAboutClick = { screen = RinScreen.About },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-            },
-            onRepeatStateChange = { repeating ->
-                keyRepeating = repeating
-            },
-            sessionName = activeSession?.name ?: "No Session",
-            onSessionButtonClick = { showSessionDialog = true },
-            modifier = Modifier.fillMaxWidth()
-        )
+            }
+
+            RinScreen.About -> AboutScreen(
+                onBack = { screen = RinScreen.None },
+                onOpenUpdate = { showUpdateSheet = true },
+                onOpenProject = { screen = RinScreen.AboutProject },
+                onShowHelp = { screen = RinScreen.Help },
+                onOpenSupport = { showSupportSheet = true },
+            )
+
+            RinScreen.AboutProject -> AboutProjectScreen(
+                onBack = { screen = RinScreen.About },
+            )
+
+            RinScreen.Help -> HelpScreen(
+                onDismiss = { screen = RinScreen.About },
+            )
+        }
     }
 
     if (showSessionDialog) {
@@ -172,9 +203,18 @@ fun TerminalScreen(
             shell = shellPref,
             onSelectShell = { name ->
                 shellPref = name
-                context.getSharedPreferences("rin_prefs", android.content.Context.MODE_PRIVATE)
-                    .edit().putString("default_shell", name).apply()
+                RinPrefs.setDefaultShell(context, name)
             }
         )
     }
+
+    if (showUpdateSheet) {
+        OtaUpdateSheet(onDismiss = { showUpdateSheet = false })
+    }
+
+    if (showSupportSheet) {
+        SupportSheet(onDismiss = { showSupportSheet = false })
+    }
 }
+
+private enum class RinScreen { None, About, AboutProject, Help }
