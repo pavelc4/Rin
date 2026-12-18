@@ -1,18 +1,31 @@
-package com.rin.ui.components
+package com.rin.ui.screen
 
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import androidx.compose.foundation.background
+import android.widget.Toast
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material3.*
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,7 +34,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.rin.ui.components.RinStackedScreen
+import com.rin.ui.theme.RinSectionLabel
+import com.rin.ui.theme.itemShapeFor
+import com.rin.ui.theme.monetCardColor
 
 data class CommandHelp(
     val command: String,
@@ -148,81 +164,45 @@ private val helpCommands = listOf(
 )
 
 @Composable
-fun HelpDialog(
-    onDismiss: () -> Unit
-) {
+fun HelpScreen(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.85f),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp
+
+    RinStackedScreen(
+        title = "Help",
+        subtitle = "Commands & shortcuts — tap any command to copy.",
+        onBack = onDismiss,
+    ) {
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 16.dp,
+                bottom = navBottom + 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Rin Terminal Help",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close"
-                        )
-                    }
+            helpCommands.groupBy { it.category }.forEach { (category, commands) ->
+                item(key = "header-$category") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    RinSectionLabel(category.uppercase())
+                    Spacer(modifier = Modifier.height(2.dp))
                 }
-                
-                HorizontalDivider()
-                
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val groupedCommands = helpCommands.groupBy { it.category }
-                    
-                    groupedCommands.forEach { (category, commands) ->
-                        item {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = category,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                        }
-                        
-                        items(commands) { cmd ->
-                            CommandItem(
-                                command = cmd,
-                                onCopy = {
-                                    val clip = ClipData.newPlainText("command", cmd.command)
-                                    clipboardManager.setPrimaryClip(clip)
-                                }
-                            )
-                        }
-                    }
-                    
-                    item {
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
+                itemsIndexed(
+                    items = commands,
+                    key = { _, cmd -> cmd.command },
+                ) { index, cmd ->
+                    CommandItem(
+                        command = cmd,
+                        shapeIndex = index,
+                        shapeTotal = commands.size,
+                        onCopy = {
+                            clipboardManager.setPrimaryClip(ClipData.newPlainText("command", cmd.command))
+                            Toast.makeText(context, "Copied: ${cmd.command}", Toast.LENGTH_SHORT).show()
+                        },
+                    )
                 }
             }
         }
@@ -232,45 +212,44 @@ fun HelpDialog(
 @Composable
 private fun CommandItem(
     command: CommandHelp,
-    onCopy: () -> Unit
+    shapeIndex: Int,
+    shapeTotal: Int,
+    onCopy: () -> Unit,
 ) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onCopy),
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        shape = itemShapeFor(shapeIndex, shapeTotal, outerCorner = 22.dp, innerCorner = 6.dp),
+        color = monetCardColor(tintRatio = 0.12f),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = command.command,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
                 )
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = command.description,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            
             Icon(
-                imageVector = Icons.Default.ContentCopy,
+                imageVector = Icons.Rounded.ContentCopy,
                 contentDescription = "Copy command",
                 modifier = Modifier.size(20.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
