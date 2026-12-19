@@ -144,11 +144,16 @@ async def main() -> int:
         raise RuntimeError("TELEGRAM_API_ID and TELEGRAM_API_HASH are required")
     client = TelegramClient(MemorySession(), int(api_id), api_hash)
     await client.start(bot_token=token)
+    try:
+        peer = await client.get_input_entity(int(chat_id))
+    except ValueError as error:
+        await client.disconnect()
+        raise ValueError("CHAT_ID must be a numeric Telegram chat ID") from error
     ctx = build_context()
     try:
         if notify_type == "start":
             buttons = [[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]]
-            message = await client.send_message(chat_id, build_start_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
+            message = await client.send_message(peer, build_start_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
             message_id = sent_message_id(message)
             write_output("message_id", str(message_id))
             write_output("started_at", ctx["started_at"].isoformat())
@@ -170,16 +175,16 @@ async def main() -> int:
             if not files:
                 raise RuntimeError("No valid attachments to send")
             for index, path in enumerate(files):
-                await client.send_file(chat_id, path, caption=build_complete_caption(ctx, files, index), parse_mode="html", buttons=[[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]] )
+                await client.send_file(peer, path, caption=build_complete_caption(ctx, files, index), parse_mode="html", buttons=[[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]] )
         elif notify_type == "failure":
             buttons = [[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]]
-            await client.send_message(chat_id, build_failure_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
+            await client.send_message(peer, build_failure_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
         else:
             raise ValueError(f"Unsupported notification type: {notify_type}")
 
         delete_message_id = os.environ.get("DELETE_MSG_ID", "").strip()
         if delete_message_id:
-            await client.delete_messages(chat_id, [int(delete_message_id)])
+            await client.delete_messages(peer, [int(delete_message_id)])
     finally:
         await client.disconnect()
     return 0
