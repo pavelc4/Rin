@@ -14,15 +14,25 @@ impl TerminalBuffer {
         let new_offset = (self.scroll_offset as i32 + delta)
             .max(0)
             .min(self.scrollback.len() as i32) as usize;
-        self.scroll_offset = new_offset;
+        if new_offset != self.scroll_offset {
+            self.scroll_offset = new_offset;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scroll_to(&mut self, offset: usize) {
-        self.scroll_offset = offset.min(self.scrollback.len());
+        let new_offset = offset.min(self.scrollback.len());
+        if new_offset != self.scroll_offset {
+            self.scroll_offset = new_offset;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.scroll_offset = 0;
+        if self.scroll_offset != 0 {
+            self.scroll_offset = 0;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scrollback_row(&self, index: usize) -> Option<&[Cell]> {

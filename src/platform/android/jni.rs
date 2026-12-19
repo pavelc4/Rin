@@ -8,7 +8,7 @@
 
 use super::session::TerminalSession;
 use jni::EnvUnowned;
-use jni::objects::{JByteArray, JClass, JIntArray, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
 use jni::sys::{jint, jlong};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -416,68 +416,38 @@ pub extern "system" fn Java_com_rin_RinLib_getCellData<'local>(
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
-fn encode_row(row: &[crate::core::cell::Cell]) -> Vec<i32> {
-    let mut data = Vec::with_capacity(row.len() * 3);
-    for cell in row.iter() {
-        if cell.wide_spacer {
-            continue;
-        }
-
-        let style = &cell.style;
-        let (fg, bg) = if style.reverse {
-            (&style.bg, &style.fg)
-        } else {
-            (&style.fg, &style.bg)
-        };
-
-        let mut char_flags = (cell.character as u32) & 0x001F_FFFF;
-        if style.bold {
-            char_flags |= 1 << 21;
-        }
-        if style.italic {
-            char_flags |= 1 << 22;
-        }
-        if style.dim {
-            char_flags |= 1 << 23;
-        }
-        if cell.wide {
-            char_flags |= 1 << 24;
-        }
-
-        let fg_packed = ((fg.r as u32) << 16) | ((fg.g as u32) << 8) | (fg.b as u32);
-        let bg_packed = ((bg.r as u32) << 16) | ((bg.g as u32) << 8) | (bg.b as u32);
-
-        data.push(char_flags as i32);
-        data.push(fg_packed as i32);
-        data.push(bg_packed as i32);
-    }
-    data
-}
-
-/// Fetches viewport row `y`, which is a scrollback row while the user has
-/// scrolled up and a grid row otherwise.
+/// Encodes dirty viewport rows into the caller's direct ByteBuffer as
+/// `[row, count, cells...]` i32 blocks. Returns the number of i32s written,
+/// or -1 when the buffer is too small (dirty flags are left untouched).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_rin_RinLib_getCellDataOptimized<'local>(
+pub extern "system" fn Java_com_rin_RinLib_renderDirtyRows<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    y: jint,
-) -> JIntArray<'local> {
-    let data = with_session(handle, |session| {
-        let buffer = session.get_buffer();
-        let engine = buffer.lock().unwrap();
-        let buffer = engine.buffer();
-        buffer.viewport_row(y as usize).map(encode_row)
-    })
-    .flatten()
-    .unwrap_or_default();
-
-    env.with_env(|env| -> jni::errors::Result<jni::objects::JIntArray> {
-        let jarray = env.new_int_array(data.len())?;
-        jarray.set_region(&*env, 0, &data)?;
-        Ok(jarray)
-    })
-    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    buffer: JByteBuffer<'local>,
+) -> jint {
+    let written = env
+        .with_env(|env| -> jni::errors::Result<Option<usize>> {
+            let addr = env.get_direct_buffer_address(&buffer)?;
+            let capacity = env.get_direct_buffer_capacity(&buffer)?;
+            if addr.is_null() || capacity < 4 {
+                return Ok(None);
+            }
+            // SAFETY: the direct buffer address stays valid for this JNI call,
+            // and capacity is in bytes.
+            let ints = unsafe { std::slice::from_raw_parts_mut(addr as *mut i32, capacity / 4) };
+            Ok(with_session(handle, |session| {
+                let buffer = session.get_buffer();
+                let mut engine = buffer.lock().unwrap();
+                crate::renderer::encode_dirty_viewport_into(engine.buffer_mut(), ints)
+            })
+            .flatten())
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
+    match written {
+        Some(n) => n as jint,
+        None => -1,
+    }
 }
 
 #[unsafe(no_mangle)]

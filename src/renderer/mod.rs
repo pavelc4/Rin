@@ -1,3 +1,4 @@
+pub mod encode;
 pub mod screen;
 use crate::core::TerminalBuffer;
 use anyhow::Result;
@@ -13,4 +14,5 @@ pub trait Renderer {
     fn mark_dirty(&mut self) {}
 }
 
+pub use encode::{encode_dirty_viewport_into, encode_row, encode_row_into, INTS_PER_CELL, ROW_HEADER_INTS};
 pub use screen::{ScreenRenderer, AndroidRenderer};

@@ -80,6 +80,15 @@ impl TerminalBuffer {
         self.current_style
     }
 
+    pub fn cursor_x(&self) -> usize {
+        self.cursor_x
+    }
+
+    pub fn cursor_y(&self) -> usize {
+        self.cursor_y
+    }
+
+
     pub fn is_bracketed_paste(&self) -> bool {
         self.bracketed_paste
     }
