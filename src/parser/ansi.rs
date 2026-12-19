@@ -26,6 +26,7 @@ pub enum Charset {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Print(char),
+    PrintRun(String),
     Execute(u8),
     MoveCursor(usize, usize),
     MoveCursorRelative(i32, i32),
@@ -119,7 +120,9 @@ impl AnsiParser {
     /// scratch vec, so steady-state writes reuse both allocations.
     pub fn parse_into(&mut self, data: &[u8], out: &mut ParseResult) -> Result<()> {
         self.performer.commands.clear();
+        self.performer.print_buf.clear();
         self.parser.advance(&mut self.performer, data);
+        self.performer.flush_print();
         std::mem::swap(&mut self.performer.commands, out);
         Ok(())
     }
@@ -133,6 +136,7 @@ impl Default for AnsiParser {
 
 struct AnsiPerformer {
     commands: Vec<Command>,
+    print_buf: String,
     current_style: CellStyle,
 }
 
@@ -148,9 +152,22 @@ fn count(params: &Params, index: usize) -> usize {
 }
 
 impl AnsiPerformer {
+    fn flush_print(&mut self) {
+        if !self.print_buf.is_empty() {
+            let text = std::mem::take(&mut self.print_buf);
+            self.commands.push(Command::PrintRun(text));
+        }
+    }
+
+    fn push(&mut self, cmd: Command) {
+        self.flush_print();
+        self.commands.push(cmd);
+    }
+
     fn new() -> Self {
         Self {
             commands: Vec::new(),
+            print_buf: String::new(),
             current_style: CellStyle::default(),
         }
     }
@@ -158,14 +175,14 @@ impl AnsiPerformer {
 
 impl Perform for AnsiPerformer {
     fn print(&mut self, c: char) {
-        self.commands.push(Command::Print(c));
+        self.print_buf.push(c);
     }
 
     fn execute(&mut self, byte: u8) {
         if byte == 0x07 {
-            self.commands.push(Command::Bell);
+            self.push(Command::Bell);
         } else {
-            self.commands.push(Command::Execute(byte));
+            self.push(Command::Execute(byte));
         }
     }
 
@@ -182,7 +199,7 @@ impl Perform for AnsiPerformer {
                     if let Some(title_bytes) = params.get(1)
                         && let Ok(title) = std::str::from_utf8(title_bytes)
                     {
-                        self.commands.push(Command::SetTitle(title.to_string()));
+                        self.push(Command::SetTitle(title.to_string()));
                     }
                 }
                 b"8" => {
@@ -191,7 +208,7 @@ impl Perform for AnsiPerformer {
                     if let Some(uri) = uri {
                         if uri.is_empty() {
                             // Empty URI = clear hyperlink
-                            self.commands.push(Command::SetHyperlink(None));
+                            self.push(Command::SetHyperlink(None));
                         } else {
                             // Parse id from params[1] (format: id=VALUE;...)
                             let id = params.get(1).and_then(|b| {
@@ -200,7 +217,7 @@ impl Perform for AnsiPerformer {
                                 })
                             });
                             let link = Hyperlink::new(id, uri.to_string());
-                            self.commands.push(Command::SetHyperlink(Some(link)));
+                            self.push(Command::SetHyperlink(Some(link)));
                         }
                     }
                 }
@@ -226,19 +243,19 @@ impl Perform for AnsiPerformer {
         match c {
             'A' => {
                 let n = count(params, 0) as i32;
-                self.commands.push(Command::MoveCursorRelative(0, -n));
+                self.push(Command::MoveCursorRelative(0, -n));
             }
             'B' => {
                 let n = count(params, 0) as i32;
-                self.commands.push(Command::MoveCursorRelative(0, n));
+                self.push(Command::MoveCursorRelative(0, n));
             }
             'C' => {
                 let n = count(params, 0) as i32;
-                self.commands.push(Command::MoveCursorRelative(n, 0));
+                self.push(Command::MoveCursorRelative(n, 0));
             }
             'D' => {
                 let n = count(params, 0) as i32;
-                self.commands.push(Command::MoveCursorRelative(-n, 0));
+                self.push(Command::MoveCursorRelative(-n, 0));
             }
             'H' | 'f' => {
                 let mut iter = params.iter();
@@ -252,52 +269,52 @@ impl Perform for AnsiPerformer {
                     .and_then(|p| p.first())
                     .unwrap_or(&1)
                     .saturating_sub(1) as usize;
-                self.commands.push(Command::MoveCursor(x, y));
+                self.push(Command::MoveCursor(x, y));
             }
             'J' => {
                 let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&0) as u8;
                 if n == 2 {
-                    self.commands.push(Command::ClearScreen);
+                    self.push(Command::ClearScreen);
                 } else {
-                    self.commands.push(Command::EraseDisplay(n));
+                    self.push(Command::EraseDisplay(n));
                 }
             }
             'K' => {
                 let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&0) as u8;
-                self.commands.push(Command::EraseLine(n));
+                self.push(Command::EraseLine(n));
             }
             'm' => self.handle_sgr(params),
             'L' => {
                 let n = count(params, 0);
-                self.commands.push(Command::InsertLine(n));
+                self.push(Command::InsertLine(n));
             }
             'M' => {
                 let n = count(params, 0);
-                self.commands.push(Command::DeleteLine(n));
+                self.push(Command::DeleteLine(n));
             }
             '@' => {
                 let n = count(params, 0);
-                self.commands.push(Command::InsertChars(n));
+                self.push(Command::InsertChars(n));
             }
             'P' => {
                 let n = count(params, 0);
-                self.commands.push(Command::DeleteChars(n));
+                self.push(Command::DeleteChars(n));
             }
             'S' => {
                 let n = count(params, 0);
-                self.commands.push(Command::ScrollUp(n));
+                self.push(Command::ScrollUp(n));
             }
             'T' => {
                 let n = count(params, 0);
-                self.commands.push(Command::ScrollDown(n));
+                self.push(Command::ScrollDown(n));
             }
-            's' => self.commands.push(Command::SaveCursor),
-            'u' => self.commands.push(Command::RestoreCursor),
+            's' => self.push(Command::SaveCursor),
+            'u' => self.push(Command::RestoreCursor),
             'g' => {
                 let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&0);
                 match n {
-                    0 => self.commands.push(Command::ClearTabStop),
-                    3 => self.commands.push(Command::ClearAllTabStops),
+                    0 => self.push(Command::ClearTabStop),
+                    3 => self.push(Command::ClearAllTabStops),
                     _ => {}
                 }
             }
@@ -312,15 +329,15 @@ impl Perform for AnsiPerformer {
                     6 => CursorStyle::SteadyBar,
                     _ => CursorStyle::BlinkBlock,
                 };
-                self.commands.push(Command::SetCursorStyle(style));
+                self.push(Command::SetCursorStyle(style));
             }
             'c' => {
-                self.commands.push(Command::DeviceAttributeQuery);
+                self.push(Command::DeviceAttributeQuery);
             }
             'n' => {
                 let n = *params.iter().next().and_then(|p| p.first()).unwrap_or(&0);
                 if n == 6 {
-                    self.commands.push(Command::CursorPositionReport);
+                    self.push(Command::CursorPositionReport);
                 }
             }
             'r' => {
@@ -329,7 +346,7 @@ impl Perform for AnsiPerformer {
                 let top = iter.next().and_then(|p| p.first().copied()).unwrap_or(1) as usize;
                 let bottom = iter.next().and_then(|p| p.first().copied()).unwrap_or(0) as usize;
                 // top/bottom are 1-indexed; 0 for bottom means use screen height
-                self.commands.push(Command::SetScrollRegion {
+                self.push(Command::SetScrollRegion {
                     top: top.saturating_sub(1),
                     bottom: if bottom == 0 {
                         usize::MAX
@@ -353,17 +370,17 @@ impl Perform for AnsiPerformer {
             'E' => {
                 // CNL - Cursor Next Line
                 let n = count(params, 0);
-                self.commands.push(Command::CursorNextLine(n));
+                self.push(Command::CursorNextLine(n));
             }
             'F' => {
                 // CPL - Cursor Previous Line
                 let n = count(params, 0);
-                self.commands.push(Command::CursorPreviousLine(n));
+                self.push(Command::CursorPreviousLine(n));
             }
             'X' => {
                 // ECH - Erase Character
                 let n = count(params, 0);
-                self.commands.push(Command::EraseChars(n));
+                self.push(Command::EraseChars(n));
             }
             _ => {}
         }
@@ -378,7 +395,7 @@ impl Perform for AnsiPerformer {
                     return;
                 }
                 (b'(', b'B') => {
-                    self.commands.push(Command::SetCharset(Charset::Ascii));
+                    self.push(Command::SetCharset(Charset::Ascii));
                     return;
                 }
                 _ => {}
@@ -386,14 +403,14 @@ impl Perform for AnsiPerformer {
         }
 
         match byte {
-            b'c' => self.commands.push(Command::Reset),
-            b'7' => self.commands.push(Command::SaveCursor), // DECSC
-            b'8' => self.commands.push(Command::RestoreCursor), // DECRC
-            b'H' => self.commands.push(Command::SetTabStop), // HTS
-            b'M' => self.commands.push(Command::ReverseIndex), // RI
+            b'c' => self.push(Command::Reset),
+            b'7' => self.push(Command::SaveCursor), // DECSC
+            b'8' => self.push(Command::RestoreCursor), // DECRC
+            b'H' => self.push(Command::SetTabStop), // HTS
+            b'M' => self.push(Command::ReverseIndex), // RI
             b'D' => {
                 // IND - Index
-                self.commands.push(Command::Execute(b'\n'));
+                self.push(Command::Execute(b'\n'));
             }
             _ => {}
         }
@@ -409,17 +426,17 @@ impl AnsiPerformer {
             .copied()
             .unwrap_or(0);
         match (mode, c) {
-            (1049, 'h') => self.commands.push(Command::EnterAlternateScreen),
-            (1049, 'l') => self.commands.push(Command::ExitAlternateScreen),
-            (47, 'h') | (1047, 'h') => self.commands.push(Command::EnterAlternateScreen),
-            (47, 'l') | (1047, 'l') => self.commands.push(Command::ExitAlternateScreen),
-            (2004, 'h') => self.commands.push(Command::SetBracketedPaste(true)),
-            (2004, 'l') => self.commands.push(Command::SetBracketedPaste(false)),
-            (25, 'h') => self.commands.push(Command::ShowCursor),
-            (25, 'l') => self.commands.push(Command::HideCursor),
+            (1049, 'h') => self.push(Command::EnterAlternateScreen),
+            (1049, 'l') => self.push(Command::ExitAlternateScreen),
+            (47, 'h') | (1047, 'h') => self.push(Command::EnterAlternateScreen),
+            (47, 'l') | (1047, 'l') => self.push(Command::ExitAlternateScreen),
+            (2004, 'h') => self.push(Command::SetBracketedPaste(true)),
+            (2004, 'l') => self.push(Command::SetBracketedPaste(false)),
+            (25, 'h') => self.push(Command::ShowCursor),
+            (25, 'l') => self.push(Command::HideCursor),
             // Application Cursor Keys (DECCKM)
-            (1, 'h') => self.commands.push(Command::SetApplicationCursorKeys(true)),
-            (1, 'l') => self.commands.push(Command::SetApplicationCursorKeys(false)),
+            (1, 'h') => self.push(Command::SetApplicationCursorKeys(true)),
+            (1, 'l') => self.push(Command::SetApplicationCursorKeys(false)),
             // Mouse modes
             (9, 'h') | (1000, 'h') => self
                 .commands
@@ -431,17 +448,17 @@ impl AnsiPerformer {
                 .commands
                 .push(Command::SetMouseMode(MouseMode::ReportAll)),
             (9, 'l') | (1000, 'l') | (1002, 'l') | (1003, 'l') => {
-                self.commands.push(Command::SetMouseMode(MouseMode::None))
+                self.push(Command::SetMouseMode(MouseMode::None))
             }
             // Focus events
-            (1004, 'h') => self.commands.push(Command::SetFocusEvents(true)),
-            (1004, 'l') => self.commands.push(Command::SetFocusEvents(false)),
+            (1004, 'h') => self.push(Command::SetFocusEvents(true)),
+            (1004, 'l') => self.push(Command::SetFocusEvents(false)),
             // Origin Mode (DECOM)
-            (6, 'h') => self.commands.push(Command::SetOriginMode(true)),
-            (6, 'l') => self.commands.push(Command::SetOriginMode(false)),
+            (6, 'h') => self.push(Command::SetOriginMode(true)),
+            (6, 'l') => self.push(Command::SetOriginMode(false)),
             // Auto-Wrap Mode (DECAWM)
-            (7, 'h') => self.commands.push(Command::SetAutoWrapMode(true)),
-            (7, 'l') => self.commands.push(Command::SetAutoWrapMode(false)),
+            (7, 'h') => self.push(Command::SetAutoWrapMode(true)),
+            (7, 'l') => self.push(Command::SetAutoWrapMode(false)),
             _ => {}
         }
     }
@@ -449,7 +466,7 @@ impl AnsiPerformer {
     fn handle_sgr(&mut self, params: &Params) {
         if params.is_empty() {
             self.current_style = CellStyle::default();
-            self.commands.push(Command::SetStyle(self.current_style));
+            self.push(Command::SetStyle(self.current_style));
             return;
         }
 
@@ -494,34 +511,26 @@ impl AnsiPerformer {
                 28 => self.current_style.hidden = false,
                 29 => self.current_style.strikethrough = false,
                 30..=37 => {
-                    let color = ansi_color(p - 30);
-                    self.current_style.fg = color;
-                    self.commands.push(Command::SetForeground(color));
+                    self.current_style.fg = ansi_color(p - 30);
                 }
                 38 => {
                     if let Some(color) = self.parse_extended_color(&flat, &mut i) {
                         self.current_style.fg = color;
-                        self.commands.push(Command::SetForeground(color));
                     }
                 }
                 39 => {
                     self.current_style.fg = Color::WHITE;
-                    self.commands.push(Command::SetForeground(Color::WHITE));
                 }
                 40..=47 => {
-                    let color = ansi_color(p - 40);
-                    self.current_style.bg = color;
-                    self.commands.push(Command::SetBackground(color));
+                    self.current_style.bg = ansi_color(p - 40);
                 }
                 48 => {
                     if let Some(color) = self.parse_extended_color(&flat, &mut i) {
                         self.current_style.bg = color;
-                        self.commands.push(Command::SetBackground(color));
                     }
                 }
                 49 => {
                     self.current_style.bg = Color::BLACK;
-                    self.commands.push(Command::SetBackground(Color::BLACK));
                 }
                 58 => {
                     if let Some(color) = self.parse_extended_color(&flat, &mut i) {
@@ -530,21 +539,17 @@ impl AnsiPerformer {
                 }
                 59 => self.current_style.underline_color = None,
                 90..=97 => {
-                    let color = ansi_bright_color(p - 90);
-                    self.current_style.fg = color;
-                    self.commands.push(Command::SetForeground(color));
+                    self.current_style.fg = ansi_bright_color(p - 90);
                 }
                 100..=107 => {
-                    let color = ansi_bright_color(p - 100);
-                    self.current_style.bg = color;
-                    self.commands.push(Command::SetBackground(color));
+                    self.current_style.bg = ansi_bright_color(p - 100);
                 }
                 _ => {}
             }
             i += 1;
         }
 
-        self.commands.push(Command::SetStyle(self.current_style));
+        self.push(Command::SetStyle(self.current_style));
     }
     fn parse_extended_color(&self, params: &[u16], i: &mut usize) -> Option<Color> {
         let mode = params.get(*i + 1)?;

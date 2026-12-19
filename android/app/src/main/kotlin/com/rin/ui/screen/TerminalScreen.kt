@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalContext
 import com.rin.RinLib
 import com.rin.RinPermStorage
+import com.rin.data.RinLog
 import com.rin.data.RinPrefs
 import com.rin.permission.StoragePermissionHelper
 import com.rin.terminal.SessionManager
@@ -66,6 +67,7 @@ fun TerminalScreen(
                     if (RinPermStorage.checkAndUpdatePermissionStatus(activity)) {
                         permFile.writeText("granted")
                         triggerFile.delete()
+                        RinLog.i("Storage", "Storage permission already granted")
                         return
                     }
 
@@ -73,6 +75,9 @@ fun TerminalScreen(
                         if (granted) {
                             StoragePermissionHelper.setStoragePermissionGranted(context, true)
                             permFile.writeText("granted")
+                            RinLog.i("Storage", "Storage permission granted")
+                        } else {
+                            RinLog.w("Storage", "Storage permission request pending/denied")
                         }
                     }
                 }
@@ -167,6 +172,7 @@ fun TerminalScreen(
                 onOpenUpdate = { showUpdateSheet = true },
                 onOpenProject = { screen = RinScreen.AboutProject },
                 onShowHelp = { screen = RinScreen.Help },
+                onOpenLogs = { screen = RinScreen.Logs },
                 onOpenSupport = { showSupportSheet = true },
             )
 
@@ -176,6 +182,10 @@ fun TerminalScreen(
 
             RinScreen.Help -> HelpScreen(
                 onDismiss = { screen = RinScreen.About },
+            )
+
+            RinScreen.Logs -> LogsScreen(
+                onBack = { screen = RinScreen.About },
             )
         }
     }
@@ -217,4 +227,4 @@ fun TerminalScreen(
     }
 }
 
-private enum class RinScreen { None, About, AboutProject, Help }
+private enum class RinScreen { None, About, AboutProject, Help, Logs }

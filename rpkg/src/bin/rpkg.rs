@@ -1,6 +1,7 @@
 use clap::Parser;
 use colored::Colorize;
 use rpkg::DEFAULT_PREFIX;
+use rpkg::manager::download::MAX_PARALLEL_DOWNLOADS;
 use rpkg::manager::PackageManager;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -33,6 +34,9 @@ struct Cli {
 
     #[arg(short = 'f', long)]
     force: bool,
+
+    #[arg(short = 'j', long, default_value_t = MAX_PARALLEL_DOWNLOADS)]
+    jobs: usize,
 
     targets: Vec<String>,
 }
@@ -228,7 +232,7 @@ fn run_operation(cli: Cli) -> anyhow::Result<()> {
         }
 
         if !cli.targets.is_empty() {
-            pm.install(&cli.targets, cli.force)?;
+            pm.install_with_jobs(&cli.targets, cli.force, cli.jobs)?;
         }
     } else if cli.remove {
         if !cli.targets.is_empty() {

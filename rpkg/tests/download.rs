@@ -1,4 +1,5 @@
 use rpkg::manager::download::{download_packages_parallel, DownloadSpec};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -55,12 +56,13 @@ fn downloads_multiple_packages_concurrently() {
     let dir = std::env::temp_dir().join(format!("rpkg-dl-par-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let specs: Vec<DownloadSpec> = (0..3)
+    let specs: Vec<DownloadSpec<'_>> = (0..3)
         .map(|i| DownloadSpec {
             url: format!("{base}/pkg{i}.deb"),
             dest: dir.join(format!("pkg{i}.deb")),
             label: format!("pkg{i}-1.0"),
             total_size: 16,
+            sha256: "",
         })
         .collect();
 
@@ -81,17 +83,55 @@ fn concurrency_limit_serializes_when_set_to_one() {
     let dir = std::env::temp_dir().join(format!("rpkg-dl-seq-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let specs: Vec<DownloadSpec> = (0..2)
+    let specs: Vec<DownloadSpec<'_>> = (0..2)
         .map(|i| DownloadSpec {
             url: format!("{base}/pkg{i}.deb"),
             dest: dir.join(format!("pkg{i}.deb")),
             label: format!("pkg{i}-1.0"),
             total_size: 16,
+            sha256: "",
         })
         .collect();
 
     download_packages_parallel(&specs, 1, true).unwrap();
     server.join().unwrap();
     assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verifies_sha256_and_rejects_corrupt_payload() {
+    let (base, _max_active, server) = spawn_server(1, Duration::from_millis(10));
+    let dir = std::env::temp_dir().join(format!("rpkg-dl-sha-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let digest = Sha256::digest(b"fake-deb-payload");
+    let expected: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let specs = vec![DownloadSpec {
+        url: format!("{base}/pkg.deb"),
+        dest: dir.join("pkg.deb"),
+        label: "pkg-1.0".to_string(),
+        total_size: 16,
+        sha256: expected.as_str(),
+    }];
+
+    download_packages_parallel(&specs, 1, true).unwrap();
+    server.join().unwrap();
+    assert_eq!(fs::read(&specs[0].dest).unwrap(), b"fake-deb-payload");
+    let _ = fs::remove_dir_all(&dir);
+
+    let (base, _max_active, server) = spawn_server(3, Duration::from_millis(10));
+    let bad = vec![DownloadSpec {
+        url: format!("{base}/pkg.deb"),
+        dest: dir.join("bad.deb"),
+        label: "bad-1.0".to_string(),
+        total_size: 16,
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    }];
+    let err = download_packages_parallel(&bad, 1, true).unwrap_err();
+    server.join().unwrap();
+    assert!(err.to_string().contains("SHA-256"));
+    assert!(!bad[0].dest.exists());
+    assert!(!bad[0].dest.with_extension("part").exists());
     let _ = fs::remove_dir_all(&dir);
 }

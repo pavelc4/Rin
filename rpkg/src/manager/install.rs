@@ -12,6 +12,15 @@ use std::io::Write;
 
 impl PackageManager {
     pub fn install(&mut self, package_names: &[String], force: bool) -> anyhow::Result<()> {
+        self.install_with_jobs(package_names, force, MAX_PARALLEL_DOWNLOADS)
+    }
+
+    pub fn install_with_jobs(
+        &mut self,
+        package_names: &[String],
+        force: bool,
+        jobs: usize,
+    ) -> anyhow::Result<()> {
         println!("{}", ":: Resolving dependencies...".blue().bold());
 
         let index = PackageIndex::from_cache(&self.index_path()).map_err(|e| {
@@ -78,16 +87,17 @@ impl PackageManager {
         println!("{}", ":: Retrieving packages...".blue().bold());
 
         let cache_dir = self.prefix.join("var/cache/rpkg");
-        let specs: Vec<DownloadSpec> = to_install
+        let specs: Vec<DownloadSpec<'_>> = to_install
             .iter()
             .map(|pkg| DownloadSpec {
                 url: format!("{}/{}", self.repo.url, pkg.filename),
                 dest: cache_dir.join(format!("{}-{}.deb", pkg.name, pkg.version)),
                 label: format!("{}-{}", pkg.name, pkg.version),
                 total_size: pkg.size,
+                sha256: pkg.sha256.as_str(),
             })
             .collect();
-        download_packages_parallel(&specs, MAX_PARALLEL_DOWNLOADS, false)?;
+        download_packages_parallel(&specs, jobs.max(1), false)?;
 
         println!("{}", ":: Executing package hooks...".blue().bold());
         for (i, pkg) in to_install.iter().enumerate() {

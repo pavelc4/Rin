@@ -8,7 +8,6 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.rin.data.RinLog
 import com.rin.data.RinPrefs
 import com.rin.permission.StoragePermissionHelper
 import com.rin.service.TerminalSessionService
@@ -75,19 +75,19 @@ class MainActivity : ComponentActivity() {
             rpkgBin.delete()
             try {
                 android.system.Os.symlink(nativeLib.absolutePath, rpkgBin.absolutePath)
-                Log.i("Rin", "Symlinked librpkg_cli.so to rpkg")
+                RinLog.i("Rin", "Symlinked librpkg_cli.so to rpkg")
             } catch (e: Exception) {
-                Log.e("Rin", "Failed to symlink rpkg: ${e.message}")
+                RinLog.e("Rin", "Failed to symlink rpkg: ${e.message}")
             }
         } else {
-            Log.w("Rin", "Native library librpkg_cli.so not found in $nativeDir")
+            RinLog.w("Rin", "Native library librpkg_cli.so not found in $nativeDir")
         }
 
         // Cleanup old rpkg-real symlink from previous wrapper-based setup
         val rpkgReal = File(binDir, "rpkg-real")
         if (rpkgReal.exists()) {
             rpkgReal.delete()
-            Log.i("Rin", "Cleaned up old rpkg-real symlink")
+            RinLog.i("Rin", "Cleaned up old rpkg-real symlink")
         }
 
         // Install rin-perm-storage
@@ -137,7 +137,7 @@ class MainActivity : ComponentActivity() {
             exit 1
         """.trimIndent() + "\n")
         permStorageScript.setExecutable(true)
-        Log.i("Rin", "Installed rin-perm-storage script")
+        RinLog.i("Rin", "Installed rin-perm-storage script")
     }
 
     private fun installShellConfigs(homeDir: File, user: String) {
@@ -278,6 +278,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        RinLog.init(this)
+        RinLog.i("App", "Rin started")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -303,6 +305,7 @@ class MainActivity : ComponentActivity() {
                 if (username == null) {
                     SetupScreen(
                         onComplete = { name ->
+                            RinLog.i("Setup", "Username set: $name")
                             username = name
                         },
                         onRequestStorage = { callback ->
@@ -351,7 +354,7 @@ class MainActivity : ComponentActivity() {
                 val permFile = File(filesDir, ".storage_permission")
                 permFile.writeText("granted")
                 triggerFile.delete()
-                Log.i("Rin", "Storage permission detected on resume, marker written")
+                RinLog.i("Rin", "Storage permission detected on resume, marker written")
             }
         }
     }

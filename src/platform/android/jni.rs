@@ -13,20 +13,7 @@ use jni::sys::{jint, jlong};
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Once, OnceLock, RwLock};
-
-static LOGGER_INIT: Once = Once::new();
-
-fn ensure_logger() {
-    #[cfg(feature = "android")]
-    LOGGER_INIT.call_once(|| {
-        android_logger::init_once(
-            android_logger::Config::default()
-                .with_max_level(log::LevelFilter::Debug)
-                .with_tag("RinNative"),
-        );
-    });
-}
+use std::sync::{Arc, OnceLock, RwLock};
 
 type EngineHandle = jlong;
 
@@ -111,7 +98,7 @@ fn create_engine_inner(
     prefix: &str,
     shell_path: &str,
 ) -> Result<jlong, anyhow::Error> {
-    ensure_logger();
+    super::logging::init(prefix);
 
     let username_str = if username.is_empty() {
         "user"

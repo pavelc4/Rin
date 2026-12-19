@@ -26,6 +26,35 @@ fn row_text(buffer: &TerminalBuffer, y: usize) -> String {
 }
 
 #[test]
+fn parser_batches_printable_text_into_runs() {
+    let mut parser = AnsiParser::new();
+    let commands = parser.parse(b"hello\x1b[31mred").unwrap();
+    assert_eq!(commands.len(), 3);
+    assert!(matches!(&commands[0], rin::Command::PrintRun(text) if text == "hello"));
+    assert!(matches!(commands[1], rin::Command::SetStyle(_)));
+    assert!(matches!(&commands[2], rin::Command::PrintRun(text) if text == "red"));
+}
+
+#[test]
+fn print_run_fast_path_wraps_and_falls_back_for_wide_chars() {
+    let mut buffer = TerminalBuffer::new(4, 2);
+    buffer.execute_command(Command::PrintRun("abcde".into())).unwrap();
+    assert_eq!(row_text(&buffer, 0), "abcd");
+    assert_eq!(row_text(&buffer, 1), "e");
+    assert_eq!(buffer.cursor_x(), 1);
+    assert_eq!(buffer.cursor_y(), 1);
+
+    let mut wide = TerminalBuffer::new(6, 1);
+    wide.execute_command(Command::PrintRun("aあb".into())).unwrap();
+    let row = wide.grid().row(0).unwrap();
+    assert_eq!(row[0].character, 'a');
+    assert_eq!(row[1].character, 'あ');
+    assert!(row[1].wide);
+    assert!(row[2].wide_spacer);
+    assert_eq!(row[3].character, 'b');
+}
+
+#[test]
 fn writes_plain_text_cursor_and_newlines() {
     let mut buffer = TerminalBuffer::new(10, 4);
     let mut parser = AnsiParser::new();

@@ -81,7 +81,7 @@ impl TerminalBuffer {
             // lock while a command floods the terminal.
             let was_scrolled = self.scroll_offset > 0;
             for y in 0..n {
-                let row = self.grid.row(y).map(|row| row.to_vec()).unwrap_or_default();
+                let row = self.grid.take_row(y);
                 self.scrollback.push_back(row);
             }
             let mut dropped = 0;

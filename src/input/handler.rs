@@ -104,7 +104,7 @@ impl InputHandler {
     }
 
     pub fn drain(&mut self) -> Vec<u8> {
-        self.buffer.drain(..).collect()
+        std::mem::take(&mut self.buffer)
     }
 }
 
