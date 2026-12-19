@@ -15,10 +15,9 @@ pub fn cell_int_count(row: &[Cell]) -> usize {
 #[inline]
 fn pack_cell_into(cell: &Cell) -> [i32; INTS_PER_CELL] {
     let style = &cell.style;
-    let (fg, bg) = if style.reverse {
-        (&style.bg, &style.fg)
-    } else {
-        (&style.fg, &style.bg)
+    let (fg, bg) = match style.reverse {
+        true => (&style.bg, &style.fg),
+        false => (&style.fg, &style.bg),
     };
 
     let mut char_flags = (cell.character as u32) & CHAR_MASK;
@@ -96,69 +95,4 @@ pub fn encode_dirty_viewport_into(buffer: &mut TerminalBuffer, out: &mut [i32]) 
 
     buffer.grid_mut().clear_dirty();
     Some(pos)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parser::AnsiParser;
-
-    fn feed(buffer: &mut TerminalBuffer, parser: &mut AnsiParser, data: &[u8]) {
-        let mut commands = Vec::new();
-        parser.parse_into(data, &mut commands).unwrap();
-        for cmd in commands.drain(..) {
-            buffer.execute_command(cmd).unwrap();
-        }
-    }
-
-    #[test]
-    fn encodes_only_dirty_rows_and_clears_after_success() {
-        let mut buffer = TerminalBuffer::new(4, 2);
-        let mut parser = AnsiParser::new();
-        feed(&mut buffer, &mut parser, b"ab\r\ncd");
-
-        let mut out = vec![0i32; 64];
-        let written = encode_dirty_viewport_into(&mut buffer, &mut out).unwrap();
-        assert_eq!(written, 2 * (ROW_HEADER_INTS + 4 * INTS_PER_CELL));
-        assert_eq!(out[0], 0);
-        assert_eq!(out[1], 4);
-        assert_eq!(out[2] as u32 & CHAR_MASK, 'a' as u32);
-        assert_eq!(out[2 + 4 * INTS_PER_CELL], 1);
-
-        // Second call has nothing dirty left.
-        let again = encode_dirty_viewport_into(&mut buffer, &mut out).unwrap();
-        assert_eq!(again, 0);
-
-        // Writing again only reports the touched row.
-        feed(&mut buffer, &mut parser, b"X");
-        let one_row = encode_dirty_viewport_into(&mut buffer, &mut out).unwrap();
-        assert_eq!(one_row, ROW_HEADER_INTS + 4 * INTS_PER_CELL);
-        assert_eq!(out[0], 1);
-    }
-
-    #[test]
-    fn returns_none_without_clearing_when_output_is_small() {
-        let mut buffer = TerminalBuffer::new(4, 2);
-        let mut parser = AnsiParser::new();
-        feed(&mut buffer, &mut parser, b"ab\r\ncd");
-
-        let mut small = vec![0i32; 4];
-        assert!(encode_dirty_viewport_into(&mut buffer, &mut small).is_none());
-        assert!(buffer.grid().has_dirty_rows());
-
-        let mut out = vec![0i32; 64];
-        assert!(encode_dirty_viewport_into(&mut buffer, &mut out).is_some());
-    }
-
-    #[test]
-    fn scrolling_marks_viewport_rows_dirty() {
-        let mut buffer = TerminalBuffer::new(4, 2);
-        let mut parser = AnsiParser::new();
-        feed(&mut buffer, &mut parser, b"1\r\n2\r\n3\r\n4");
-        let mut out = vec![0i32; 128];
-        encode_dirty_viewport_into(&mut buffer, &mut out).unwrap();
-
-        buffer.scroll_by(1);
-        assert!(buffer.grid().has_dirty_rows());
-    }
 }

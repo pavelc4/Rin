@@ -272,6 +272,20 @@ fn dirty_viewport_encoding_reports_only_changed_rows() {
 }
 
 #[test]
+fn dirty_encoding_returns_none_without_clearing_when_buffer_is_small() {
+    let mut buffer = TerminalBuffer::new(4, 2);
+    let mut parser = AnsiParser::new();
+    feed(&mut buffer, &mut parser, b"ab\r\ncd");
+
+    let mut small = vec![0i32; 4];
+    assert!(encode_dirty_viewport_into(&mut buffer, &mut small).is_none());
+    assert!(buffer.grid().has_dirty_rows());
+
+    let mut out = vec![0i32; 64];
+    assert!(encode_dirty_viewport_into(&mut buffer, &mut out).is_some());
+}
+
+#[test]
 fn dirty_encoding_skips_wide_spacers_and_packs_attributes() {
     let mut buffer = TerminalBuffer::new(4, 1);
     let mut parser = AnsiParser::new();
