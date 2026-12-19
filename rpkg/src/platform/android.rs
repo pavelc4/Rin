@@ -19,18 +19,9 @@ pub extern "system" fn Java_com_rin_rpkg_RpkgLib_execute<'local>(
     args: JString<'local>,
 ) -> jstring {
     let outcome = env.with_env(|env| -> Result<JString<'_>, jni::errors::Error> {
-        let prefix_str: String = {
-            let s = env.get_string(&prefix)?;
-            s.into()
-        };
-        let op_str: String = {
-            let s = env.get_string(&op)?;
-            s.into()
-        };
-        let args_str: String = {
-            let s = env.get_string(&args)?;
-            s.into()
-        };
+        let prefix_str = prefix.try_to_string(env)?;
+        let op_str = op.try_to_string(env)?;
+        let args_str = args.try_to_string(env)?;
 
         let mut pm = match PackageManager::new(&prefix_str) {
             Ok(pm) => pm,

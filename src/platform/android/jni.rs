@@ -29,12 +29,8 @@ fn get_sessions() -> Arc<RwLock<HashMap<EngineHandle, TerminalSession>>> {
 }
 
 fn get_jstring(env: &mut EnvUnowned<'_>, s: &JString<'_>) -> String {
-    env.with_env(|env| -> jni::errors::Result<String> {
-        #[allow(deprecated)]
-        let java_str = env.get_string(s).map(String::from)?;
-        Ok(java_str)
-    })
-    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    env.with_env(|env| -> jni::errors::Result<String> { s.try_to_string(env) })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
 fn with_session<R>(handle: jlong, f: impl FnOnce(&TerminalSession) -> R) -> Option<R> {
@@ -236,7 +232,12 @@ pub extern "system" fn Java_com_rin_RinLib_write(
     let bytes: Vec<u8> = outcome.resolve::<jni::errors::ThrowRuntimeExAndDefault>();
     // Typing means "take me back to the prompt", like Termux.
     with_session(handle, |session| {
-        session.get_buffer().lock().unwrap().buffer_mut().scroll_to_bottom()
+        session
+            .get_buffer()
+            .lock()
+            .unwrap()
+            .buffer_mut()
+            .scroll_to_bottom()
     });
     with_session(handle, |session| match session.write(&bytes) {
         Ok(_) => 0,

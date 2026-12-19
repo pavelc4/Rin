@@ -1,9 +1,9 @@
 use clap::Parser;
 use colored::Colorize;
 use rpkg::DEFAULT_PREFIX;
-use rpkg::manager::download::MAX_PARALLEL_DOWNLOADS;
 use rpkg::manager::PackageManager;
-use std::io::Read;
+use rpkg::manager::download::MAX_PARALLEL_DOWNLOADS;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,6 +65,23 @@ fn elf_class(path: &Path) -> Option<u8> {
     Some(buf[4])
 }
 
+fn script_interpreter(path: &Path) -> Option<(PathBuf, Option<String>)> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut line = Vec::new();
+    BufReader::new(file).read_until(b'\n', &mut line).ok()?;
+    let line = line.strip_prefix(b"#!")?;
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let split = line.find(char::is_whitespace).unwrap_or(line.len());
+    let interpreter = line.get(..split)?;
+    if interpreter.is_empty() {
+        return None;
+    }
+    let argument = line.get(split..).map(str::trim).filter(|s| !s.is_empty());
+    Some((PathBuf::from(interpreter), argument.map(str::to_owned)))
+}
+
 fn execute_proxied_binary(exe_path: &Path, exe_name: &str, args: std::env::Args) -> ! {
     let original_path = if exe_path.parent().is_none_or(|p| p.as_os_str().is_empty())
         || exe_path.parent().unwrap().as_os_str() == "."
@@ -116,18 +133,30 @@ fn execute_proxied_binary(exe_path: &Path, exe_name: &str, args: std::env::Args)
                 .args(&args_vec)
                 .env("LD_LIBRARY_PATH", &lib_path)
                 .exec();
-            log::warn!("direct exec of {} failed ({}), retrying via linker", current.display(), err);
+            log::warn!(
+                "direct exec of {} failed ({}), retrying via linker",
+                current.display(),
+                err
+            );
         }
 
         // Strategy 2: linker exec
         if is_elf {
-            let linker = if class == Some(2) { "/system/bin/linker64" } else { "/system/bin/linker" };
+            let linker = if class == Some(2) {
+                "/system/bin/linker64"
+            } else {
+                "/system/bin/linker"
+            };
             let err = Command::new(linker)
                 .arg(&current)
                 .args(&args_vec)
                 .env("LD_LIBRARY_PATH", &lib_path)
                 .exec();
-            log::warn!("linker exec of {} failed ({}), retrying via shell", current.display(), err);
+            log::warn!(
+                "linker exec of {} failed ({}), retrying via shell",
+                current.display(),
+                err
+            );
         }
 
         // Strategy 3: shell exec (last resort)
@@ -136,11 +165,7 @@ fn execute_proxied_binary(exe_path: &Path, exe_name: &str, args: std::env::Args)
             .args(&args_vec)
             .env("LD_LIBRARY_PATH", &lib_path)
             .exec();
-        eprintln!(
-            "rpkg proxy: failed to exec {}: {}",
-            current.display(),
-            err
-        );
+        eprintln!("rpkg proxy: failed to exec {}: {}", current.display(), err);
         std::process::exit(1);
     }
 
@@ -159,26 +184,73 @@ fn execute_proxied_binary(exe_path: &Path, exe_name: &str, args: std::env::Args)
     let class = elf_class(&target_elf);
     let is_elf = class.is_some();
 
-    // Strategy 1: direct exec (ELF with valid PT_INTERP, or scripts with shebang)
+    // Try the kernel's shebang handling first, then invoke the interpreter directly
+    // if executing the script file itself is blocked (for example, on a noexec mount).
+    if !is_elf {
+        let err = Command::new(&target_elf)
+            .args(&multicall_args)
+            .args(&args_vec)
+            .env("LD_LIBRARY_PATH", &lib_path)
+            .exec();
+        log::debug!(
+            "direct exec of script {} failed ({}), trying its shebang",
+            target_elf.display(),
+            err
+        );
+
+        if let Some((interpreter, interpreter_arg)) = script_interpreter(&target_elf) {
+            let mut command = Command::new(&interpreter);
+            if let Some(argument) = interpreter_arg {
+                command.arg(argument);
+            }
+            let err = command
+                .arg(&target_elf)
+                .args(&multicall_args)
+                .args(&args_vec)
+                .env("LD_LIBRARY_PATH", &lib_path)
+                .exec();
+            eprintln!(
+                "rpkg proxy: failed to run script {} with interpreter {}: {}",
+                target_elf.display(),
+                interpreter.display(),
+                err
+            );
+            std::process::exit(1);
+        }
+    }
+
+    // Strategy 1: direct exec for ELF binaries.
     if is_elf {
         let err = Command::new(&target_elf)
             .args(&multicall_args)
             .args(&args_vec)
             .env("LD_LIBRARY_PATH", &lib_path)
             .exec();
-        log::warn!("direct exec of {} failed ({}), retrying via linker", target_elf.display(), err);
+        log::warn!(
+            "direct exec of {} failed ({}), retrying via linker",
+            target_elf.display(),
+            err
+        );
     }
 
     // Strategy 2: exec via system linker (handles noexec mount, broken PT_INTERP)
     if is_elf {
-        let linker = if class == Some(2) { "/system/bin/linker64" } else { "/system/bin/linker" };
+        let linker = if class == Some(2) {
+            "/system/bin/linker64"
+        } else {
+            "/system/bin/linker"
+        };
         let err = Command::new(linker)
             .arg(&target_elf)
             .args(&multicall_args)
             .args(&args_vec)
             .env("LD_LIBRARY_PATH", &lib_path)
             .exec();
-        log::warn!("linker exec of {} failed ({}), retrying via shell", target_elf.display(), err);
+        log::warn!(
+            "linker exec of {} failed ({}), retrying via shell",
+            target_elf.display(),
+            err
+        );
     }
 
     // Strategy 3: exec via system shell (last resort)
