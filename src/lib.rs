@@ -15,6 +15,7 @@ use anyhow::Result;
 pub struct TerminalEngine {
     buffer: TerminalBuffer,
     parser: AnsiParser,
+    commands: Vec<Command>,
     renderer: Box<dyn Renderer + Send>,
     width: usize,
     height: usize,
@@ -25,6 +26,7 @@ impl TerminalEngine {
         Self {
             buffer: TerminalBuffer::new(width, height),
             parser: AnsiParser::new(),
+            commands: Vec::new(),
             renderer,
             width,
             height,
@@ -32,9 +34,9 @@ impl TerminalEngine {
     }
 
     pub fn write(&mut self, data: &[u8]) -> Result<()> {
-        let commands = self.parser.parse(data)?;
+        self.parser.parse_into(data, &mut self.commands)?;
 
-        for cmd in commands {
+        for cmd in self.commands.drain(..) {
             self.buffer.execute_command(cmd)?;
         }
 

@@ -110,11 +110,18 @@ impl AnsiParser {
     }
 
     pub fn parse(&mut self, data: &[u8]) -> Result<ParseResult> {
+        let mut commands = Vec::new();
+        self.parse_into(data, &mut commands)?;
+        Ok(commands)
+    }
+
+    /// Parses into a caller-owned buffer and swaps it with the performer's
+    /// scratch vec, so steady-state writes reuse both allocations.
+    pub fn parse_into(&mut self, data: &[u8], out: &mut ParseResult) -> Result<()> {
         self.performer.commands.clear();
-
         self.parser.advance(&mut self.performer, data);
-
-        Ok(std::mem::take(&mut self.performer.commands))
+        std::mem::swap(&mut self.performer.commands, out);
+        Ok(())
     }
 }
 
