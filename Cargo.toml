@@ -1,6 +1,6 @@
 [package]
 name = "rin"
-version = "1.0.0"
+version = "0.1.0"
 edition = "2024"
 
 [lib]
@@ -27,6 +27,10 @@ async = ["tokio"]
 android = ["dep:jni", "dep:android_logger", "dep:portable-pty"]
 pty = ["dep:portable-pty"]
 crossterm = ["dep:crossterm"]
+
+[[bench]]
+name = "terminal_bench"
+harness = false
 
 [profile.release]
 opt-level = 3
