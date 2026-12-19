@@ -7,200 +7,127 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build Debug APK
+  setup:
+    name: Setup
     runs-on: ubuntu-latest
-
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      start_message_id: ${{ steps.notify_start.outputs.message_id }}
+      started_at: ${{ steps.notify_start.outputs.started_at }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v7
 
-      - name: Setup Environment Variables
-        run: |
-          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
-          echo "SHORT_SHA=$SHORT_SHA" >> $GITHUB_ENV
-
       - name: Notify Build Start
-        if: ${{ env.BOT_TOKEN != '' }}
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: |
-          COMMIT_MSG=$(git log -1 --pretty=format:"%s" | sed 's/[<>&"]/\\&/g')
-          COMMIT_URL="${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
-          WORKFLOW_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
-          MESSAGE="<b>Rin Debug Build Started 🚀</b>
-          Branch: $GITHUB_REF_NAME
-
-          <blockquote><code>$COMMIT_MSG</code></blockquote>
-
-          <a href=\"$COMMIT_URL\">Commit</a> | <a href=\"$WORKFLOW_URL\">Workflow</a>"
-
-          curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/sendMessage" \
-              -d chat_id="$CHAT_ID" \
-              -d parse_mode="HTML" \
-              -d disable_web_page_preview="true" \
-              --data-urlencode "text=$MESSAGE"
-
-      - name: Setup Java
-        uses: actions/setup-java@v6
+        id: notify_start
+        uses: ./.github/actions/telegram-notify
         with:
-          distribution: "temurin"
-          java-version: "21"
-          cache: "gradle"
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: start
+          build_type: Debug Build
+
+      - name: Read version
+        id: meta
+        run: |
+          VERSION=$(grep -E '^version = "[^"]+"' Cargo.toml | head -n 1 | cut -d '"' -f 2)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+
+  rust-test:
+    name: Rust tests
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-          components: rust-src
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
 
-      - name: Setup Android NDK
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r26b
-          add-to-path: true
+  debug-apk:
+    name: Build Debug APK
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
 
-      - name: Build Native libraries
-        id: build-native
-        run: |
-          set -o pipefail
-          {
-            cargo ndk -t aarch64-linux-android -o android/app/src/main/jniLibs build -p rin --release --features android
-            cargo ndk -t aarch64-linux-android -o android/app/src/main/jniLibs build -p rpkg --release --features android
-            cargo ndk -t aarch64-linux-android build -p rpkg --release --bin rpkg
-            mkdir -p android/app/src/main/jniLibs/arm64-v8a
-            cp target/aarch64-linux-android/release/rpkg android/app/src/main/jniLibs/arm64-v8a/librpkg_cli.so
-          } 2>&1 | tee build-native.log
+      - name: Setup Build Tools
+        uses: ./.github/actions/setup-tools
 
-      - name: Build Debug APK
-        id: build-apk
+      - name: Build Debug APK (Gradle builds Rust via buildRustNative)
         run: |
           set -o pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug 2>&1 | tee ../build-gradle.log
+          ./gradlew assembleDebug -PrustBuild=true -PcargoVersion=${{ needs.setup.outputs.version }} 2>&1 | tee ../build-gradle.log
 
-      - name: Rename APK
+      - name: Rename Artifacts (64-bit + universal)
         run: |
-          mv android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/debug/Rin-debug-${{ env.SHORT_SHA }}.apk
+          mv android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk \
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+          mv android/app/build/outputs/apk/debug/app-universal-debug.apk \
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Rin-debug-${{ env.SHORT_SHA }}
-          path: android/app/build/outputs/apk/debug/Rin-debug-${{ env.SHORT_SHA }}.apk
+          name: Rin-v${{ needs.setup.outputs.version }}-debug-${{ needs.setup.outputs.short_sha }}
+          path: |
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
 
-      - name: Notify Telegram on Success
-        if: ${{ success() && env.BOT_TOKEN != '' }}
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: |
-          APK_PATH="android/app/build/outputs/apk/debug/Rin-debug-${{ env.SHORT_SHA }}.apk"
+  notify:
+    name: Notify
+    needs: [setup, rust-test, debug-apk]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
-          # Get commit message and escape special characters
-          COMMIT_MSG=$(git log -1 --pretty=format:"%s" | sed 's/[<>&"]/\\&/g')
+      - name: Download APK
+        if: ${{ needs.debug-apk.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: Rin-v${{ needs.setup.outputs.version }}-debug-${{ needs.setup.outputs.short_sha }}
+          path: dist
 
-          COMMIT_URL="${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
-          WORKFLOW_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
-          CAPTION="<b>✅ Rin Debug Build Success</b>
-          Branch: $GITHUB_REF_NAME
-
-          <blockquote><code>$COMMIT_MSG</code></blockquote>
-
-          <a href=\"$COMMIT_URL\">Commit</a> | <a href=\"$WORKFLOW_URL\">Workflow</a>"
-
-          # Send APK
-          RESPONSE=$(curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/sendDocument" \
-              -F chat_id="$CHAT_ID" \
-              -F document=@"$APK_PATH" \
-              -F parse_mode="HTML" \
-              -F disable_web_page_preview="true" \
-              --form-string "caption=$CAPTION")
-
-          # Extract message_id and pin the message
-          MESSAGE_ID=$(echo "$RESPONSE" | grep -o '"message_id":[0-9]*' | head -1 | cut -d':' -f2)
-          
-          if [ -n "$MESSAGE_ID" ]; then
-            curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/pinChatMessage" \
-                -d chat_id="$CHAT_ID" \
-                -d message_id="$MESSAGE_ID" \
-                -d disable_notification="true"
-          fi
-
-          # Create and send build log
-          echo "=== BUILD SUCCESS LOG ===" > build-success.log
-          echo "Build Date: $(date)" >> build-success.log
-          echo "Commit: ${{ github.sha }}" >> build-success.log
-          echo "Branch: $GITHUB_REF_NAME" >> build-success.log
-          echo "" >> build-success.log
-          echo "=== Native Build Log (last 100 lines) ===" >> build-success.log
-          tail -n 100 build-native.log >> build-success.log 2>/dev/null || echo "No native build log" >> build-success.log
-          echo "" >> build-success.log
-          echo "=== Gradle Build Log (last 100 lines) ===" >> build-success.log
-          tail -n 100 build-gradle.log >> build-success.log 2>/dev/null || echo "No gradle build log" >> build-success.log
-
-          curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/sendDocument" \
-              -F chat_id="$CHAT_ID" \
-              -F document=@"build-success.log" \
-              -F caption="📋 Build Success Log"
-
-      - name: Notify Telegram on Failure
-        if: ${{ failure() && env.BOT_TOKEN != '' }}
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: |
-          # Get commit message and escape special characters
-          COMMIT_MSG=$(git log -1 --pretty=format:"%s" | sed 's/[<>&"]/\\&/g')
-
-          COMMIT_URL="${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}"
-          WORKFLOW_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-
-          MESSAGE="<b>❌ Rin Debug Build Failed</b>
-          Branch: $GITHUB_REF_NAME
-
-          <blockquote><code>$COMMIT_MSG</code></blockquote>
-
-          <a href=\"$COMMIT_URL\">Commit</a> | <a href=\"$WORKFLOW_URL\">View Logs</a>"
-
-          curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/sendMessage" \
-              -d chat_id="$CHAT_ID" \
-              -d parse_mode="HTML" \
-              -d disable_web_page_preview="true" \
-              --data-urlencode "text=$MESSAGE"
-
-          # Create and send error log
-          echo "=== BUILD FAILURE LOG ===" > build-error.log
-          echo "Build Date: $(date)" >> build-error.log
-          echo "Commit: ${{ github.sha }}" >> build-error.log
-          echo "Branch: $GITHUB_REF_NAME" >> build-error.log
-          echo "" >> build-error.log
-          
-          if [ -f build-native.log ]; then
-            echo "=== Native Build Log (last 200 lines) ===" >> build-error.log
-            tail -n 200 build-native.log >> build-error.log
-            echo "" >> build-error.log
-          fi
-          
-          if [ -f build-gradle.log ]; then
-            echo "=== Gradle Build Log (last 200 lines) ===" >> build-error.log
-            tail -n 200 build-gradle.log >> build-error.log
-            echo "" >> build-error.log
-          fi
-
-          # Extract error messages
-          echo "=== ERROR SUMMARY ===" >> build-error.log
-          grep -i "error\|failed\|exception" build-native.log build-gradle.log 2>/dev/null | tail -n 50 >> build-error.log || echo "No specific errors found" >> build-error.log
-
-          curl -s -X POST "https://botapi.arasea.dpdns.org/bot$BOT_TOKEN/sendDocument" \
-              -F chat_id="$CHAT_ID" \
-              -F document=@"build-error.log" \
-              -F caption="📋 Build Error Log"
+      - name: Notify Complete
+        if: ${{ needs.rust-test.result == 'success' && needs.debug-apk.result == 'success' }}
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: complete
+          run_started_at: ${{ needs.setup.outputs.started_at }}
+          version: ${{ needs.setup.outputs.version }}
+          build_type: Debug Build
+          file_path: |
+            dist/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+            dist/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
+          fallback_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          delete_message_id: ${{ needs.setup.outputs.start_message_id }}
+      - name: Notify Failure
+        if: ${{ needs.setup.result != 'success' || needs.rust-test.result != 'success' || needs.debug-apk.result != 'success' }}
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: failure
+          run_started_at: ${{ needs.setup.outputs.started_at }}
+          version: ${{ needs.setup.outputs.version }}
+          build_type: Debug Build
+          delete_message_id: ${{ needs.setup.outputs.start_message_id }}

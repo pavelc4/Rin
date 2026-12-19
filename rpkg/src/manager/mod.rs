@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
+pub mod download;
 mod install;
 mod query;
 mod remove;

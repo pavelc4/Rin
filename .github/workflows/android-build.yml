@@ -1,0 +1,199 @@
+name: Android Unified Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  setup:
+    name: Setup
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      release_enabled: ${{ steps.meta.outputs.release_enabled }}
+      start_message_id: ${{ steps.notify_start.outputs.message_id }}
+      started_at: ${{ steps.notify_start.outputs.started_at }}
+    steps:
+      - name: Checkout Rin Repository
+        uses: actions/checkout@v7
+
+      - name: Notify Build Start
+        id: notify_start
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: start
+          build_type: Unified Build
+
+      - name: Read version and secrets
+        id: meta
+        env:
+          PRIVATE_REPO_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          VERSION=$(grep -E '^version = "[^"]+"' Cargo.toml | head -n 1 | cut -d '"' -f 2)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          if [ -n "$PRIVATE_REPO_TOKEN" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "release_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  debug-apk:
+    name: Build Debug APK
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Rin Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Build Tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Build Debug APK (Gradle builds Rust via buildRustNative)
+        run: |
+          set -o pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug -PrustBuild=true -PcargoVersion=${{ needs.setup.outputs.version }} 2>&1 | tee ../build-gradle-debug.log
+
+      - name: Rename Artifacts (64-bit + universal)
+        run: |
+          mv android/app/build/outputs/apk/debug/app-arm64-v8a-debug.apk \
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+          mv android/app/build/outputs/apk/debug/app-universal-debug.apk \
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Rin-v${{ needs.setup.outputs.version }}-debug-${{ needs.setup.outputs.short_sha }}
+          path: |
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+            android/app/build/outputs/apk/debug/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
+
+  release-apk:
+    name: Build Release APK
+    needs: setup
+    if: ${{ needs.setup.outputs.release_enabled == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Rin Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Build Tools
+        uses: ./.github/actions/setup-tools
+
+      - name: Checkout Keystore Repository
+        uses: actions/checkout@v7
+        with:
+          repository: pavelc4/keystores
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: keystore-repo
+
+      - name: Build Release APK (Gradle builds Rust via buildRustNative)
+        run: |
+          set -o pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -PrustBuild=true \
+            -PcargoVersion=${{ needs.setup.outputs.version }} \
+            -Pandroid.injected.signing.store.file=${{ github.workspace }}/keystore-repo/rin-release.jks \
+            -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
+            -Pandroid.injected.signing.key.alias=${{ secrets.KEYALIAS }} \
+            -Pandroid.injected.signing.key.password=${{ secrets.KEY_PASSWORD }} 2>&1 | tee ../build-gradle-release.log
+
+      - name: Rename Artifacts (64-bit + universal)
+        run: |
+          mv android/app/build/outputs/apk/release/app-arm64-v8a-release.apk \
+            android/app/build/outputs/apk/release/Rin-v${{ needs.setup.outputs.version }}-64bit-release-${{ needs.setup.outputs.short_sha }}.apk
+          mv android/app/build/outputs/apk/release/app-universal-release.apk \
+            android/app/build/outputs/apk/release/Rin-v${{ needs.setup.outputs.version }}-universal-release-${{ needs.setup.outputs.short_sha }}.apk
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Rin-v${{ needs.setup.outputs.version }}-release-${{ needs.setup.outputs.short_sha }}
+          path: |
+            android/app/build/outputs/apk/release/Rin-v${{ needs.setup.outputs.version }}-64bit-release-${{ needs.setup.outputs.short_sha }}.apk
+            android/app/build/outputs/apk/release/Rin-v${{ needs.setup.outputs.version }}-universal-release-${{ needs.setup.outputs.short_sha }}.apk
+
+  notify:
+    name: Notify
+    needs: [setup, debug-apk, release-apk]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download Debug APK
+        if: ${{ needs.debug-apk.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: Rin-v${{ needs.setup.outputs.version }}-debug-${{ needs.setup.outputs.short_sha }}
+          path: dist-debug
+
+      - name: Download Release APK
+        if: ${{ needs.release-apk.result == 'success' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: Rin-v${{ needs.setup.outputs.version }}-release-${{ needs.setup.outputs.short_sha }}
+          path: dist-release
+
+      - name: Notify Release Complete
+        if: ${{ needs.release-apk.result == 'success' }}
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: complete
+          run_started_at: ${{ needs.setup.outputs.started_at }}
+          version: ${{ needs.setup.outputs.version }}
+          build_type: Release Build
+          file_path: |
+            dist-release/Rin-v${{ needs.setup.outputs.version }}-64bit-release-${{ needs.setup.outputs.short_sha }}.apk
+            dist-release/Rin-v${{ needs.setup.outputs.version }}-universal-release-${{ needs.setup.outputs.short_sha }}.apk
+          fallback_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          delete_message_id: ${{ needs.setup.outputs.start_message_id }}
+      - name: Notify Debug Complete
+        if: ${{ needs.debug-apk.result == 'success' && needs.release-apk.result == 'skipped' }}
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: complete
+          run_started_at: ${{ needs.setup.outputs.started_at }}
+          version: ${{ needs.setup.outputs.version }}
+          build_type: Debug Build
+          file_path: |
+            dist-debug/Rin-v${{ needs.setup.outputs.version }}-64bit-debug-${{ needs.setup.outputs.short_sha }}.apk
+            dist-debug/Rin-v${{ needs.setup.outputs.version }}-universal-debug-${{ needs.setup.outputs.short_sha }}.apk
+          fallback_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          delete_message_id: ${{ needs.setup.outputs.start_message_id }}
+      - name: Notify Failure
+        if: ${{ needs.setup.result != 'success' || needs.debug-apk.result != 'success' || needs.release-apk.result == 'failure' }}
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.BOT_TOKEN }}
+          chat_id: ${{ secrets.CHAT_ID }}
+          api_id: ${{ secrets.TELEGRAM_API_ID }}
+          api_hash: ${{ secrets.TELEGRAM_API_HASH }}
+          type: failure
+          run_started_at: ${{ needs.setup.outputs.started_at }}
+          version: ${{ needs.setup.outputs.version }}
+          build_type: Unified Build
+          delete_message_id: ${{ needs.setup.outputs.start_message_id }}

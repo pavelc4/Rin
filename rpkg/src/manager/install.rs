@@ -2,6 +2,9 @@ use crate::core::extract::extract_deb;
 use crate::core::index::PackageIndex;
 use crate::core::resolver::Resolver;
 use crate::core::types::{InstalledPackage, PackageInfo};
+use crate::manager::download::{
+    download_packages_parallel, DownloadSpec, MAX_PARALLEL_DOWNLOADS,
+};
 use crate::manager::PackageManager;
 use colored::Colorize;
 use std::collections::HashSet;
@@ -9,6 +12,15 @@ use std::io::Write;
 
 impl PackageManager {
     pub fn install(&mut self, package_names: &[String], force: bool) -> anyhow::Result<()> {
+        self.install_with_jobs(package_names, force, MAX_PARALLEL_DOWNLOADS)
+    }
+
+    pub fn install_with_jobs(
+        &mut self,
+        package_names: &[String],
+        force: bool,
+        jobs: usize,
+    ) -> anyhow::Result<()> {
         println!("{}", ":: Resolving dependencies...".blue().bold());
 
         let index = PackageIndex::from_cache(&self.index_path()).map_err(|e| {
@@ -74,98 +86,21 @@ impl PackageManager {
 
         println!("{}", ":: Retrieving packages...".blue().bold());
 
-        let mut downloaded_files = Vec::new();
-        for pkg in &to_install {
-            let url = format!("{}/{}", self.repo.url, pkg.filename);
-            let rsp = ureq::get(&url).call()?;
-
-            let mut reader = rsp.into_body().into_reader();
-            let mut buffer = Vec::new();
-            let mut chunk = vec![0; 8192];
-
-            let total_size = pkg.size;
-            let mut downloaded: u64 = 0;
-            let start_time = std::time::Instant::now();
-            let mut last_print = std::time::Instant::now();
-
-            let mut name_ver = format!("{}-{}", pkg.name, pkg.version);
-            if name_ver.len() > 18 {
-                name_ver.truncate(15);
-                name_ver.push_str("...");
-            }
-
-            loop {
-                use std::io::Read;
-                let n = reader.read(&mut chunk)?;
-                if n == 0 {
-                    break;
-                }
-                buffer.extend_from_slice(&chunk[..n]);
-                downloaded += n as u64;
-
-                let now = std::time::Instant::now();
-                if now.duration_since(last_print).as_millis() > 100 {
-                    let percent = if total_size > 0 {
-                        (downloaded as f64 / total_size as f64) * 100.0
-                    } else {
-                        100.0
-                    };
-
-                    let elapsed = start_time.elapsed().as_secs_f64();
-                    let speed_kb = if elapsed > 0.0 {
-                        (downloaded as f64 / 1024.0) / elapsed
-                    } else {
-                        0.0
-                    };
-
-                    let bar_len = 20;
-                    let filled_len = if total_size > 0 {
-                        (bar_len as f64 * (downloaded as f64 / total_size as f64)) as usize
-                    } else {
-                        bar_len
-                    };
-
-                    let mut bar = String::with_capacity(bar_len);
-                    for i in 0..bar_len {
-                        bar.push(match i.cmp(&filled_len) {
-                            std::cmp::Ordering::Less => '#',
-                            std::cmp::Ordering::Equal => 'C',
-                            std::cmp::Ordering::Greater => '-',
-                        });
-                    }
-
-                    print!(
-                        "\x1b[2K\r{:<18} {:>5.1} MiB {:>6.1} KiB/s [{}] {:>3.0}%",
-                        name_ver,
-                        downloaded as f64 / 1048576.0,
-                        speed_kb,
-                        bar.cyan(),
-                        percent
-                    );
-                    std::io::stdout().flush().unwrap();
-                    last_print = now;
-                }
-            }
-
-            let final_speed_kb = if start_time.elapsed().as_secs_f64() > 0.0 {
-                (total_size as f64 / 1024.0) / start_time.elapsed().as_secs_f64()
-            } else {
-                0.0
-            };
-            print!(
-                "\x1b[2K\r{:<18} {:>5.1} MiB {:>6.1} KiB/s [{}] 100%\n",
-                name_ver,
-                total_size as f64 / 1048576.0,
-                final_speed_kb,
-                "#".repeat(20).cyan(),
-            );
-            std::io::stdout().flush().unwrap();
-
-            downloaded_files.push(((*pkg).clone(), buffer));
-        }
+        let cache_dir = self.prefix.join("var/cache/rpkg");
+        let specs: Vec<DownloadSpec<'_>> = to_install
+            .iter()
+            .map(|pkg| DownloadSpec {
+                url: format!("{}/{}", self.repo.url, pkg.filename),
+                dest: cache_dir.join(format!("{}-{}.deb", pkg.name, pkg.version)),
+                label: format!("{}-{}", pkg.name, pkg.version),
+                total_size: pkg.size,
+                sha256: pkg.sha256.as_str(),
+            })
+            .collect();
+        download_packages_parallel(&specs, jobs.max(1), false)?;
 
         println!("{}", ":: Executing package hooks...".blue().bold());
-        for (i, (pkg, buffer)) in downloaded_files.into_iter().enumerate() {
+        for (i, pkg) in to_install.iter().enumerate() {
             print!(
                 "({}/{}) installing {}... ",
                 i + 1,
@@ -174,12 +109,15 @@ impl PackageManager {
             );
             std::io::stdout().flush().unwrap();
 
-            let cursor = std::io::Cursor::new(buffer);
-            let installed_files = extract_deb(cursor, &self.prefix)?;
+            let extracted = std::fs::File::open(&specs[i].dest)
+                .map_err(anyhow::Error::from)
+                .and_then(|file| extract_deb(file, &self.prefix));
+            let _ = std::fs::remove_file(&specs[i].dest);
+            let installed_files = extracted?;
 
             let is_explicit = package_names.contains(&pkg.name);
             let installed_pkg = InstalledPackage {
-                info: pkg,
+                info: (*pkg).clone(),
                 files: installed_files,
                 install_time: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)?

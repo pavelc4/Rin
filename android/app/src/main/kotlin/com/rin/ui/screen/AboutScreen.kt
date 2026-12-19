@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.SystemUpdateAlt
@@ -51,6 +52,7 @@ fun AboutScreen(
     onOpenUpdate: () -> Unit,
     onOpenProject: () -> Unit,
     onShowHelp: () -> Unit,
+    onOpenLogs: () -> Unit,
     onOpenSupport: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -91,15 +93,22 @@ fun AboutScreen(
                         title = "About Project",
                         subtitle = "Story, license, docs, contributors, and maintainer",
                         icon = Icons.Rounded.Info,
-                        shape = itemShapeFor(0, 2),
+                        shape = itemShapeFor(0, 3),
                         onClick = onOpenProject,
                     )
                     RinActionRow(
                         title = "Commands & shortcuts",
                         subtitle = "rpkg and basic shell command reference",
                         icon = Icons.AutoMirrored.Rounded.HelpOutline,
-                        shape = itemShapeFor(1, 2),
+                        shape = itemShapeFor(1, 3),
                         onClick = onShowHelp,
+                    )
+                    RinActionRow(
+                        title = "App Logs",
+                        subtitle = "Recent app-scoped log entries",
+                        icon = Icons.Rounded.BugReport,
+                        shape = itemShapeFor(2, 3),
+                        onClick = onOpenLogs,
                     )
                 }
             }

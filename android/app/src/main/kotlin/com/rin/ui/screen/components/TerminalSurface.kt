@@ -31,6 +31,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.rin.RinLib
 import com.rin.ui.theme.TerminalColorScheme
 import com.rin.ui.theme.rememberTerminalColorScheme
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.IntBuffer
 import kotlin.math.abs
 
 @Composable
@@ -105,6 +108,7 @@ fun TerminalSurface(
         modifier = modifier,
         update = { view ->
             val prevHandle = view.engineHandle
+            val prevScheme = view.colorScheme
             viewRef = view
             view.engineHandle = engineHandle
             view.fontSize = fontSize
@@ -115,11 +119,36 @@ fun TerminalSurface(
             view.colorScheme = colorScheme
             view.onCloseCallback = onClose
             if (engineHandle != 0L && engineHandle != prevHandle) {
+                view.resetFrameCache()
                 view.handleResize()
+            }
+            if (prevScheme != colorScheme) {
+                view.onColorSchemeChanged()
             }
             view.invalidate()
         }
     )
+}
+
+private class BgSpan(val start: Int, val count: Int, val color: Int)
+
+private class TextSpan(
+    val startCol: Int,
+    val text: String,
+    val color: Int,
+    val bold: Boolean,
+    val italic: Boolean,
+    val dim: Boolean,
+)
+
+private class RowRenderData {
+    val bg = ArrayList<BgSpan>(8)
+    val text = ArrayList<TextSpan>(16)
+
+    fun clear() {
+        bg.clear()
+        text.clear()
+    }
 }
 
 class TerminalCanvasView(context: Context) : View(context), View.OnCreateContextMenuListener {
@@ -201,6 +230,11 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
     private var cachedCharWidth = 0f
     private var cachedLineHeight = 0f
 
+    // Decoded row cache + reusable direct frame buffer; only dirty rows are
+    // refreshed over JNI, clean rows are redrawn from cached spans.
+    private var frameBuffer: ByteBuffer? = null
+    private var rowCache: Array<RowRenderData?> = arrayOfNulls(24)
+
     private val charWidth: Float
         get() = cachedCharWidth
 
@@ -216,7 +250,6 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                 fontSize = newSize
                 needsResize = true
                 updatePaint()
-                if (engineHandle != 0L) RinLib.markAllDirty(engineHandle)
                 invalidate()
             }
             return true
@@ -269,43 +302,156 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         cachedLineHeight = metrics.descent - metrics.ascent
     }
 
-    private fun drawRun(
-        canvas: Canvas,
-        text: CharSequence,
-        startCol: Int,
-        color: Int,
-        bold: Boolean,
-        italic: Boolean,
-        dim: Boolean,
-        charW: Float,
-        baselineY: Float
-    ) {
-        if (text.isEmpty()) return
-        fgPaint.color = color
-        fgPaint.isFakeBoldText = bold
-        fgPaint.textSkewX = if (italic) -0.25f else 0f
-        fgPaint.alpha = if (dim) 150 else 255
-        canvas.drawText(text, 0, text.length, startCol * charW, baselineY, fgPaint)
+    fun resetFrameCache() {
+        rowCache = arrayOfNulls(rows)
+        frameBuffer = null
     }
 
-    private fun drawBg(
-        canvas: Canvas,
-        startCol: Int,
-        colCount: Int,
-        row: Int,
-        color: Int,
-        charW: Float,
-        lh: Float
-    ) {
-        bgPaint.color = color
-        canvas.drawRect(
-            startCol * charW,
-            row * lh,
-            (startCol + colCount) * charW,
-            (row + 1) * lh,
-            bgPaint
-        )
+    fun onColorSchemeChanged() {
+        resetFrameCache()
+        if (engineHandle != 0L) RinLib.markAllDirty(engineHandle)
+        invalidate()
     }
+
+    private fun ensureFrameBuffer(): ByteBuffer {
+        val needed = (rows * (2 + cols * 3) + 16) * 4
+        val existing = frameBuffer
+        if (existing != null && existing.capacity() >= needed) return existing
+        return ByteBuffer.allocateDirect(needed)
+            .order(ByteOrder.nativeOrder())
+            .also { frameBuffer = it }
+    }
+
+    private fun fetchDirtyFrame(schemeBg: Int) {
+        var attempts = 0
+        while (attempts < 4) {
+            val buffer = ensureFrameBuffer()
+            val written = RinLib.renderDirtyRows(engineHandle, buffer)
+            if (written < 0) {
+                val grown = maxOf(buffer.capacity() * 2, (rows * (2 + cols * 3) + 16) * 8)
+                frameBuffer = ByteBuffer.allocateDirect(grown).order(ByteOrder.nativeOrder())
+                attempts++
+                continue
+            }
+            if (written == 0) return
+            if (rowCache.size != rows) rowCache = arrayOfNulls(rows)
+            val ints = buffer.asIntBuffer()
+            var p = 0
+            while (p + 1 < written) {
+                val rowY = ints.get(p)
+                val count = ints.get(p + 1)
+                p += 2
+                if (rowY in 0 until rows) {
+                    val cached = rowCache[rowY] ?: RowRenderData().also { rowCache[rowY] = it }
+                    decodeRow(ints, p, count, cached, schemeBg)
+                }
+                p += count * 3
+            }
+            return
+        }
+    }
+
+    private fun decodeRow(ints: IntBuffer, start: Int, count: Int, row: RowRenderData, schemeBg: Int) {
+        row.clear()
+        var p = start
+        var xPos = 0
+        var bgStart = 0
+        var bgCount = 0
+        var bgAcc = 0
+        val run = runBuilder
+        var runX = 0
+        var runFg = 0
+        var runBold = false
+        var runItalic = false
+        var runDim = false
+        run.setLength(0)
+
+        fun flushRun() {
+            if (run.isNotEmpty()) {
+                row.text.add(TextSpan(runX, run.toString(), runFg, runBold, runItalic, runDim))
+                run.setLength(0)
+            }
+        }
+
+        fun flushBg() {
+            if (bgCount > 0) {
+                row.bg.add(BgSpan(bgStart, bgCount, bgAcc))
+                bgCount = 0
+            }
+        }
+
+        for (n in 0 until count) {
+            val charFlags = ints.get(p)
+            val fgColorPacked = ints.get(p + 1)
+            val bgColorPacked = ints.get(p + 2)
+            p += 3
+
+            val charCode = charFlags and 0x001F_FFFF
+            val isBold = (charFlags and (1 shl 21)) != 0
+            val isItalic = (charFlags and (1 shl 22)) != 0
+            val isDim = (charFlags and (1 shl 23)) != 0
+            val isWide = (charFlags and (1 shl 24)) != 0
+            val advance = if (isWide) 2 else 1
+
+            val fgR = (fgColorPacked shr 16) and 0xFF
+            val fgG = (fgColorPacked shr 8) and 0xFF
+            val fgB = fgColorPacked and 0xFF
+            val bgR = (bgColorPacked shr 16) and 0xFF
+            val bgG = (bgColorPacked shr 8) and 0xFF
+            val bgB = bgColorPacked and 0xFF
+
+            val fgColor = rgbToAnsiIndex(fgR, fgG, fgB)?.let { getMonetColor(it) }
+                ?: Color.rgb(fgR, fgG, fgB)
+            val bgColor = rgbToAnsiIndex(bgR, bgG, bgB)?.let { getMonetColor(it) }
+                ?: Color.rgb(bgR, bgG, bgB)
+
+            if (bgColor != schemeBg && bgColor != Color.BLACK) {
+                if (bgCount > 0 && bgAcc == bgColor) {
+                    bgCount += advance
+                } else {
+                    flushBg()
+                    bgStart = xPos
+                    bgCount = advance
+                    bgAcc = bgColor
+                }
+            } else {
+                flushBg()
+            }
+
+            val canBatch = charCode in 0x20..0x7E && !isWide &&
+                (run.isEmpty() || (fgColor == runFg && isBold == runBold &&
+                    isItalic == runItalic && isDim == runDim))
+            if (canBatch) {
+                if (run.isEmpty()) {
+                    runX = xPos
+                    runFg = fgColor
+                    runBold = isBold
+                    runItalic = isItalic
+                    runDim = isDim
+                }
+                run.append(charCode.toChar())
+            } else {
+                flushRun()
+                if (charCode != 0 && charCode != ' '.code) {
+                    row.text.add(
+                        TextSpan(
+                            startCol = xPos,
+                            text = Character.toChars(charCode).concatToString(),
+                            color = fgColor,
+                            bold = isBold,
+                            italic = isItalic,
+                            dim = isDim,
+                        )
+                    )
+                }
+            }
+            xPos += advance
+        }
+        flushBg()
+        flushRun()
+    }
+
+    private val runBuilder = StringBuilder(256)
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -324,7 +470,9 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                 resizedHandle = engineHandle
                 cols = newCols
                 rows = newRows
+                resetFrameCache()
                 RinLib.resize(engineHandle, newCols, newRows)
+                invalidate()
             }
         }
     }
@@ -750,7 +898,8 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val scheme = colorScheme
-        canvas.drawColor(scheme?.background ?: 0xFF0D0D0D.toInt())
+        val schemeBg = scheme?.background ?: 0xFF0D0D0D.toInt()
+        canvas.drawColor(schemeBg)
 
         if (engineHandle == 0L) return
 
@@ -759,116 +908,74 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
         val charW = cachedCharWidth
         val lh = cachedLineHeight
         if (charW <= 0f || lh <= 0f) return
-        val baselineY = lh - fgPaint.descent()
-        val schemeBg = scheme?.background ?: 0xFF0D0D0D.toInt()
 
-        val run = StringBuilder(256)
-        var runX = 0
-        var runFg = 0
-        var runBold = false
-        var runItalic = false
-        var runDim = false
+        if (RinLib.hasDirtyRows(engineHandle)) {
+            fetchDirtyFrame(schemeBg)
+        }
+
+        var selStartY = -1
+        var selStartX = 0
+        var selEndY = -1
+        var selEndX = 0
+        if (isSelecting) {
+            if (selectionStartY < selectionEndY ||
+                (selectionStartY == selectionEndY && selectionStartX <= selectionEndX)
+            ) {
+                selStartY = selectionStartY
+                selStartX = selectionStartX
+                selEndY = selectionEndY
+                selEndX = selectionEndX
+            } else {
+                selStartY = selectionEndY
+                selStartX = selectionEndX
+                selEndY = selectionStartY
+                selEndX = selectionStartX
+            }
+        }
+
+        val baselineY = lh - fgPaint.descent()
 
         for (y in 0 until rows) {
-            val cellData = RinLib.getCellDataOptimized(engineHandle, y)
-            if (cellData.isEmpty()) continue
+            val row = rowCache.getOrNull(y) ?: continue
 
-            var xPos = 0
-            var i = 0
-            var bgStart = 0
-            var bgCount = 0
-            var bgAcc = 0
-            run.setLength(0)
+            for (span in row.bg) {
+                bgPaint.color = span.color
+                canvas.drawRect(
+                    span.start * charW,
+                    y * lh,
+                    (span.start + span.count) * charW,
+                    (y + 1) * lh,
+                    bgPaint
+                )
+            }
 
-            while (i < cellData.size) {
-                val charFlags = cellData[i++]
-                val fgColorPacked = cellData[i++]
-                val bgColorPacked = cellData[i++]
-
-                val charCode = charFlags and 0x001F_FFFF
-                val isBold = (charFlags and (1 shl 21)) != 0
-                val isItalic = (charFlags and (1 shl 22)) != 0
-                val isDim = (charFlags and (1 shl 23)) != 0
-                val isWide = (charFlags and (1 shl 24)) != 0
-                val advance = if (isWide) 2 else 1
-
-                val fgR = (fgColorPacked shr 16) and 0xFF
-                val fgG = (fgColorPacked shr 8) and 0xFF
-                val fgB = fgColorPacked and 0xFF
-
-                val bgR = (bgColorPacked shr 16) and 0xFF
-                val bgG = (bgColorPacked shr 8) and 0xFF
-                val bgB = bgColorPacked and 0xFF
-
-                val fgColor = rgbToAnsiIndex(fgR, fgG, fgB)?.let { getMonetColor(it) }
-                    ?: Color.rgb(fgR, fgG, fgB)
-
-                if (isSelecting && isPositionInSelection(xPos, y)) {
-                    if (bgCount > 0) {
-                        drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
-                        bgCount = 0
-                    }
+            if (isSelecting && y in selStartY..selEndY) {
+                val from = if (y == selStartY) selStartX else 0
+                val to = (if (y == selEndY) selEndX else cols - 1).coerceAtMost(cols - 1)
+                if (to >= from && from < cols) {
                     canvas.drawRect(
-                        xPos * charW,
+                        from * charW,
                         y * lh,
-                        (xPos + advance) * charW,
+                        (to + 1) * charW,
                         (y + 1) * lh,
                         selectionPaint
                     )
-                } else {
-                    val bgColor = rgbToAnsiIndex(bgR, bgG, bgB)?.let { getMonetColor(it) }
-                        ?: Color.rgb(bgR, bgG, bgB)
-                    if (bgColor != schemeBg && bgColor != Color.BLACK) {
-                        if (bgCount > 0 && bgAcc == bgColor) {
-                            bgCount += advance
-                        } else {
-                            if (bgCount > 0) drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
-                            bgStart = xPos
-                            bgCount = advance
-                            bgAcc = bgColor
-                        }
-                    } else if (bgCount > 0) {
-                        drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
-                        bgCount = 0
-                    }
                 }
-
-                // Runs are pure printable ASCII with one style: their advance is
-                // exactly one cell, so the whole run can be drawn in one call.
-                val canBatch = charCode in 0x20..0x7E && !isWide &&
-                    (run.isEmpty() || (fgColor == runFg && isBold == runBold &&
-                        isItalic == runItalic && isDim == runDim))
-
-                if (canBatch) {
-                    if (run.isEmpty()) {
-                        runX = xPos
-                        runFg = fgColor
-                        runBold = isBold
-                        runItalic = isItalic
-                        runDim = isDim
-                    }
-                    run.append(charCode.toChar())
-                } else {
-                    if (run.isNotEmpty()) {
-                        drawRun(canvas, run, runX, runFg, runBold, runItalic, runDim, charW, y * lh + baselineY)
-                        run.setLength(0)
-                    }
-                    if (charCode != 0 && charCode != ' '.code) {
-                        // Single glyph (CJK/wide, box drawing, emoji): one cell
-                        // origin, the glyph itself spans the extra column.
-                        drawRun(
-                            canvas, Character.toChars(charCode).concatToString(), xPos,
-                            fgColor, isBold, isItalic, isDim, charW, y * lh + baselineY
-                        )
-                    }
-                }
-
-                xPos += advance
             }
 
-            if (bgCount > 0) drawBg(canvas, bgStart, bgCount, y, bgAcc, charW, lh)
-            if (run.isNotEmpty()) {
-                drawRun(canvas, run, runX, runFg, runBold, runItalic, runDim, charW, y * lh + baselineY)
+            for (span in row.text) {
+                fgPaint.color = span.color
+                fgPaint.isFakeBoldText = span.bold
+                fgPaint.textSkewX = if (span.italic) -0.25f else 0f
+                fgPaint.alpha = if (span.dim) 150 else 255
+                canvas.drawText(
+                    span.text,
+                    0,
+                    span.text.length,
+                    span.startCol * charW,
+                    y * lh + baselineY,
+                    fgPaint
+                )
             }
         }
 
@@ -890,27 +997,6 @@ class TerminalCanvasView(context: Context) : View(context), View.OnCreateContext
                     cursorPaint
                 )
             }
-        }
-
-        if (engineHandle != 0L) {
-            RinLib.clearDirty(engineHandle)
-        }
-    }
-
-    private fun isPositionInSelection(x: Int, y: Int): Boolean {
-        val (startY, startX, endY, endX) = if (selectionStartY < selectionEndY ||
-            (selectionStartY == selectionEndY && selectionStartX <= selectionEndX)) {
-            listOf(selectionStartY, selectionStartX, selectionEndY, selectionEndX)
-        } else {
-            listOf(selectionEndY, selectionEndX, selectionStartY, selectionStartX)
-        }
-
-        return when {
-            y < startY || y > endY -> false
-            y == startY && y == endY -> x in startX..endX
-            y == startY -> x >= startX
-            y == endY -> x <= endX
-            else -> true
         }
     }
 }

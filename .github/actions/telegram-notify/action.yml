@@ -1,0 +1,101 @@
+name: Telegram Notify
+description: Send Telegram notification (Auriya-style, message built by Python)
+
+inputs:
+  bot_token:
+    description: Telegram Bot Token
+    required: false
+  chat_id:
+    description: Telegram Chat ID
+    required: false
+  api_id:
+    description: Telegram API ID
+    required: false
+  api_hash:
+    description: Telegram API hash
+    required: false
+  type:
+    description: Notification type (start, complete, failure)
+    required: false
+    default: complete
+  file_path:
+    description: File(s) to attach for complete notifications (newline or comma separated)
+    required: false
+    default: ""
+  delete_message_id:
+    description: Start message id to delete after sending
+    required: false
+    default: ""
+  run_started_at:
+    description: UTC timestamp for build duration
+    required: false
+    default: ""
+  app_name:
+    description: App name used in captions
+    required: false
+    default: Rin
+  version:
+    description: Release version/tag
+    required: false
+    default: ""
+  tag:
+    description: Release tag
+    required: false
+    default: ""
+  build_type:
+    description: Build label shown in Telegram messages
+    required: false
+    default: CI Build
+  release_url:
+    description: GitHub Release URL (used as Source for release builds)
+    required: false
+    default: ""
+  fallback_url:
+    description: Link sent when an attachment exceeds the Telegram upload limit
+    required: false
+    default: ""
+  api_base:
+    description: Optional Telegram Bot API base (e.g. local Bot API server for >50 MiB uploads)
+    required: false
+    default: ""
+
+outputs:
+  message_id:
+    description: Sent message ID (for later deletion)
+    value: ${{ steps.send.outputs.message_id }}
+  started_at:
+    description: UTC timestamp of start notification
+    value: ${{ steps.send.outputs.started_at }}
+
+runs:
+  using: composite
+  steps:
+    - name: Send Notification
+      id: send
+      shell: bash
+      env:
+        BOT_TOKEN: ${{ inputs.bot_token }}
+        CHAT_ID: ${{ inputs.chat_id }}
+        API_ID: ${{ inputs.api_id }}
+        API_HASH: ${{ inputs.api_hash }}
+        TG_API_ID: ${{ inputs.api_id }}
+        TG_API_HASH: ${{ inputs.api_hash }}
+        NOTIFY_TYPE: ${{ inputs.type }}
+        FILE_PATH: ${{ inputs.file_path }}
+        DELETE_MSG_ID: ${{ inputs.delete_message_id }}
+        APP_NAME: ${{ inputs.app_name }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.tag }}
+        BUILD_TYPE: ${{ inputs.build_type }}
+        RELEASE_URL: ${{ inputs.release_url }}
+        FALLBACK_URL: ${{ inputs.fallback_url }}
+        TELEGRAM_API_BASE: ${{ inputs.api_base }}
+        RUN_NUMBER: ${{ github.run_number }}
+        COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+        WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        COMMIT_MSG: ${{ github.event.head_commit.message || github.event.release.name || github.workflow }}
+        COMMIT_HASH: ${{ github.sha }}
+        RUN_STARTED_AT: ${{ inputs.run_started_at }}
+      run: |
+        python3 -m pip install --disable-pip-version-check telethon
+        python3 .github/scripts/telegram_notify.py

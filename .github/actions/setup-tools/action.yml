@@ -1,0 +1,51 @@
+name: Setup Build Tools
+description: Setup Java, Android NDK, Rust, and cargo-ndk
+
+inputs:
+  rust-targets:
+    description: Space-separated Rust targets to install
+    required: false
+    default: aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  ndk-version:
+    description: Android NDK version
+    required: false
+    default: r26b
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Java
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: gradle
+
+    - name: Setup Android NDK
+      uses: nttld/setup-ndk@v1.6.0
+      id: setup-ndk
+      with:
+        ndk-version: ${{ inputs.ndk-version }}
+        add-to-path: true
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        components: rust-src
+
+    - name: Add Android Rust targets
+      shell: bash
+      run: rustup target add ${{ inputs.rust-targets }}
+
+    - name: Cache Cargo Registry
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-${{ runner.os }}-
+
+    - name: Install cargo-ndk
+      shell: bash
+      run: cargo install cargo-ndk

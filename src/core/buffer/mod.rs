@@ -80,6 +80,15 @@ impl TerminalBuffer {
         self.current_style
     }
 
+    pub fn cursor_x(&self) -> usize {
+        self.cursor_x
+    }
+
+    pub fn cursor_y(&self) -> usize {
+        self.cursor_y
+    }
+
+
     pub fn is_bracketed_paste(&self) -> bool {
         self.bracketed_paste
     }
@@ -219,28 +228,99 @@ impl TerminalBuffer {
         Ok(())
     }
 
-    pub fn execute_command(&mut self, cmd: Command) -> Result<()> {
-        match cmd {
-            Command::Print(c) => {
-                if c == '\n' {
-                    let (_, bottom) = self.effective_scroll_region();
-                    if self.cursor_y >= bottom {
-                        // Line feed at the bottom scrolls the screen but leaves
-                        // the cursor on the last row; otherwise the next line
-                        // would overwrite the one that just scrolled off.
-                        self.scroll_up(1);
-                        self.cursor_y = bottom;
-                    } else {
-                        self.cursor_y += 1;
+    fn print_char(&mut self, c: char) -> Result<()> {
+        if c == '\n' {
+            let (_, bottom) = self.effective_scroll_region();
+            if self.cursor_y >= bottom {
+                // Line feed at the bottom scrolls the screen but leaves
+                // the cursor on the last row; otherwise the next line
+                // would overwrite the one that just scrolled off.
+                self.scroll_up(1);
+                self.cursor_y = bottom;
+            } else {
+                self.cursor_y += 1;
+            }
+        } else if c == '\r' {
+            self.cursor_x = 0;
+        } else if c == '\t' {
+            self.advance_to_next_tab_stop();
+        } else {
+            self.write_char(c)?;
+        }
+        Ok(())
+    }
+
+    /// Writes a parsed printable run. Plain ASCII with auto-wrap takes a
+    /// direct row-slice fast path (one dirty mark, no per-char width lookup).
+    pub fn write_text(&mut self, text: &str) -> Result<()> {
+        let ascii_printable = text.bytes().all(|b| (0x20..0x7f).contains(&b));
+        match ascii_printable && self.auto_wrap_mode && self.grid.width() > 0 {
+            true => self.write_ascii_run(text.as_bytes()),
+            false => {
+                for c in text.chars() {
+                    self.print_char(c)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn write_ascii_run(&mut self, bytes: &[u8]) -> Result<()> {
+        let width = self.grid.width();
+        let style = self.current_style;
+        let hyperlink = self.current_hyperlink.clone();
+        let mut pos = 0;
+
+        while pos < bytes.len() {
+            let col = self.cursor_x.min(width.saturating_sub(1));
+            let avail = width - col;
+            let take = (bytes.len() - pos).min(avail);
+            if let Some(row) = self.grid.row_mut(self.cursor_y) {
+                match &hyperlink {
+                    Some(link) => {
+                        for i in 0..take {
+                            let cell = &mut row[col + i];
+                            cell.character = bytes[pos + i] as char;
+                            cell.style = style;
+                            cell.hyperlink = Some(link.clone());
+                            cell.zerowidth.clear();
+                            cell.wide = false;
+                            cell.wide_spacer = false;
+                        }
                     }
-                } else if c == '\r' {
-                    self.cursor_x = 0;
-                } else if c == '\t' {
-                    self.advance_to_next_tab_stop();
-                } else {
-                    self.write_char(c)?;
+                    None => {
+                        for i in 0..take {
+                            let cell = &mut row[col + i];
+                            cell.character = bytes[pos + i] as char;
+                            cell.style = style;
+                            cell.hyperlink = None;
+                            cell.zerowidth.clear();
+                            cell.wide = false;
+                            cell.wide_spacer = false;
+                        }
+                    }
                 }
             }
+            self.grid.mark_row_dirty(self.cursor_y);
+            self.cursor_x = col + take;
+            pos += take;
+
+            if self.cursor_x >= width {
+                self.cursor_x = 0;
+                let (_, bottom) = self.effective_scroll_region();
+                match self.cursor_y >= bottom {
+                    true => self.scroll_up(1),
+                    false => self.cursor_y += 1,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn execute_command(&mut self, cmd: Command) -> Result<()> {
+        match cmd {
+            Command::Print(c) => self.print_char(c)?,
+            Command::PrintRun(text) => self.write_text(&text)?,
             Command::Execute(byte) => match byte {
                 b'\n' => {
                     let (_, bottom) = self.effective_scroll_region();

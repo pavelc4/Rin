@@ -3,6 +3,7 @@ package com.rin.data.update
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import com.rin.data.RinLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -77,13 +78,16 @@ class OtaUpdateManager(private val context: Context) {
     suspend fun checkForUpdates(): OtaState = withContext(Dispatchers.IO) {
         val installed = installedVersion()
         val release = fetchLatestRelease().getOrElse { err ->
+            RinLog.e("OTA", "Update check failed", err)
             return@withContext OtaState.CheckFailed(err.message ?: "Unable to check GitHub Releases")
         }
         val local = SemVer.parse(installed)
         val remote = SemVer.parse(release.version)
         if (local != null && remote != null && remote > local) {
+            RinLog.i("OTA", "Update available: v${release.version} (installed v$installed)")
             OtaState.Available(release, installed)
         } else {
+            RinLog.i("OTA", "Up to date: v$installed")
             OtaState.UpToDate(installed)
         }
     }
@@ -93,6 +97,7 @@ class OtaUpdateManager(private val context: Context) {
         sha256Asset: ReleaseAsset?,
         onProgress: (Float, Long, Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
+        RinLog.i("OTA", "Downloading ${asset.name}")
         runCatching {
             if (!isSafeGithubUrl(asset.downloadUrl)) error("Blocked untrusted download host")
             val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
@@ -170,6 +175,7 @@ class OtaUpdateManager(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(intent)
+        RinLog.i("OTA", "Package installer opened")
         true
     }.getOrDefault(false)
 
@@ -222,7 +228,10 @@ class OtaUpdateManager(private val context: Context) {
                 }
             }
         }
-        val apk = assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val apk = apkAssets.firstOrNull {
+            it.name.contains("64bit", ignoreCase = true) || it.name.contains("arm64", ignoreCase = true)
+        } ?: apkAssets.firstOrNull()
         val sha = apk?.let { asset ->
             assets.firstOrNull { it.name.equals("${asset.name}.sha256", ignoreCase = true) }
                 ?: assets.firstOrNull { it.name.endsWith(".apk.sha256", ignoreCase = true) }

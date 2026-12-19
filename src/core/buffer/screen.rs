@@ -14,15 +14,25 @@ impl TerminalBuffer {
         let new_offset = (self.scroll_offset as i32 + delta)
             .max(0)
             .min(self.scrollback.len() as i32) as usize;
-        self.scroll_offset = new_offset;
+        if new_offset != self.scroll_offset {
+            self.scroll_offset = new_offset;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scroll_to(&mut self, offset: usize) {
-        self.scroll_offset = offset.min(self.scrollback.len());
+        let new_offset = offset.min(self.scrollback.len());
+        if new_offset != self.scroll_offset {
+            self.scroll_offset = new_offset;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scroll_to_bottom(&mut self) {
-        self.scroll_offset = 0;
+        if self.scroll_offset != 0 {
+            self.scroll_offset = 0;
+            self.grid.mark_all_dirty();
+        }
     }
 
     pub fn scrollback_row(&self, index: usize) -> Option<&[Cell]> {
@@ -71,7 +81,7 @@ impl TerminalBuffer {
             // lock while a command floods the terminal.
             let was_scrolled = self.scroll_offset > 0;
             for y in 0..n {
-                let row = self.grid.row(y).map(|row| row.to_vec()).unwrap_or_default();
+                let row = self.grid.take_row(y);
                 self.scrollback.push_back(row);
             }
             let mut dropped = 0;
