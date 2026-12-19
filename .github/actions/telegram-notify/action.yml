@@ -9,10 +9,10 @@ inputs:
     description: Telegram Chat ID
     required: false
   api_id:
-    description: Telegram API ID for Telethon uploads over 50 MiB
+    description: Telegram API ID
     required: false
   api_hash:
-    description: Telegram API hash for Telethon uploads over 50 MiB
+    description: Telegram API hash
     required: false
   type:
     description: Notification type (start, complete, failure)
@@ -24,6 +24,10 @@ inputs:
     default: ""
   delete_message_id:
     description: Start message id to delete after sending
+    required: false
+    default: ""
+  run_started_at:
+    description: UTC timestamp for build duration
     required: false
     default: ""
   app_name:
@@ -59,6 +63,9 @@ outputs:
   message_id:
     description: Sent message ID (for later deletion)
     value: ${{ steps.send.outputs.message_id }}
+  started_at:
+    description: UTC timestamp of start notification
+    value: ${{ steps.send.outputs.started_at }}
 
 runs:
   using: composite
@@ -71,6 +78,8 @@ runs:
         CHAT_ID: ${{ inputs.chat_id }}
         API_ID: ${{ inputs.api_id }}
         API_HASH: ${{ inputs.api_hash }}
+        TG_API_ID: ${{ inputs.api_id }}
+        TG_API_HASH: ${{ inputs.api_hash }}
         NOTIFY_TYPE: ${{ inputs.type }}
         FILE_PATH: ${{ inputs.file_path }}
         DELETE_MSG_ID: ${{ inputs.delete_message_id }}
@@ -84,6 +93,9 @@ runs:
         RUN_NUMBER: ${{ github.run_number }}
         COMMIT_URL: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
         WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        COMMIT_MSG: ${{ github.event.head_commit.message || github.event.release.name || github.workflow }}
+        COMMIT_HASH: ${{ github.sha }}
+        RUN_STARTED_AT: ${{ inputs.run_started_at }}
       run: |
         python3 -m pip install --disable-pip-version-check telethon
         python3 .github/scripts/telegram_notify.py

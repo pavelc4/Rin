@@ -15,6 +15,7 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
       release_enabled: ${{ steps.meta.outputs.release_enabled }}
       start_message_id: ${{ steps.notify_start.outputs.message_id }}
+      started_at: ${{ steps.notify_start.outputs.started_at }}
     steps:
       - name: Checkout Rin Repository
         uses: actions/checkout@v7
@@ -158,6 +159,7 @@ jobs:
           api_id: ${{ secrets.TELEGRAM_API_ID }}
           api_hash: ${{ secrets.TELEGRAM_API_HASH }}
           type: complete
+          run_started_at: ${{ needs.setup.outputs.started_at }}
           version: ${{ needs.setup.outputs.version }}
           build_type: Release Build
           file_path: |
@@ -174,6 +176,7 @@ jobs:
           api_id: ${{ secrets.TELEGRAM_API_ID }}
           api_hash: ${{ secrets.TELEGRAM_API_HASH }}
           type: complete
+          run_started_at: ${{ needs.setup.outputs.started_at }}
           version: ${{ needs.setup.outputs.version }}
           build_type: Debug Build
           file_path: |
@@ -190,6 +193,7 @@ jobs:
           api_id: ${{ secrets.TELEGRAM_API_ID }}
           api_hash: ${{ secrets.TELEGRAM_API_HASH }}
           type: failure
+          run_started_at: ${{ needs.setup.outputs.started_at }}
           version: ${{ needs.setup.outputs.version }}
           build_type: Unified Build
           delete_message_id: ${{ needs.setup.outputs.start_message_id }}

@@ -1,19 +1,14 @@
 #!/usr/bin/env python3
-import html
 import asyncio
-import json
-import mimetypes
+import html
 import os
 import subprocess
 import sys
-import urllib.parse
-import urllib.request
-import uuid
+from datetime import datetime, timezone
 from telethon import TelegramClient
-from telethon.sessions import StringSession
+from telethon.sessions import MemorySession
+from telethon import Button
 
-API_TEMPLATE = "{base}/bot{token}/{method}"
-TELEGRAM_API_URL = "https://api.telegram.org"
 MAX_CAPTION = 1024
 MAX_MESSAGE = 4096
 DEFAULT_DESCRIPTION = "Fast native Android terminal emulator with Rust core and rpkg."
@@ -24,63 +19,6 @@ def run_git(*args: str, fallback: str = "") -> str:
         return subprocess.check_output(["git", *args], text=True).strip()
     except Exception:
         return fallback
-
-
-def api_call(method: str, token: str, fields: dict, file_path: str | None = None, base_url: str = TELEGRAM_API_URL) -> dict:
-    url = API_TEMPLATE.format(base=base_url.rstrip("/"), token=token, method=method)
-    headers = {}
-    if file_path:
-        boundary = uuid.uuid4().hex
-        parts = []
-        for key, value in fields.items():
-            parts.append(
-                f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-            )
-        filename = os.path.basename(file_path)
-        with open(file_path, "rb") as handle:
-            content = handle.read()
-        mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{filename}"\r\n'
-            f"Content-Type: {mime}\r\n\r\n".encode()
-            + content
-            + b"\r\n"
-        )
-        parts.append(f"--{boundary}--\r\n".encode())
-        body = b"".join(parts)
-        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
-    else:
-        body = urllib.parse.urlencode(fields).encode()
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-
-    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            text = response.read().decode("utf-8", errors="replace")
-    except Exception as error:
-        print(f"Telegram request failed: {error}", file=sys.stderr)
-        return {}
-
-
-def send_large_document(token: str, chat_id: str, path: str, caption: str) -> bool:
-    async def send() -> bool:
-        async with TelegramClient(
-            StringSession(), int(os.environ["API_ID"]), os.environ["API_HASH"]
-        ) as client:
-            await client.start(bot_token=token)
-            message = await client.send_file(chat_id, path, caption=caption, parse_mode="html")
-            return message is not None
-
-    try:
-        return asyncio.run(send())
-    except Exception as error:
-        print(f"Telethon upload failed for {path}: {error}", file=sys.stderr)
-        return False
-    print(f"Telegram Response: {text}")
-    try:
-        return json.loads(text)
-    except Exception:
-        return {}
 
 
 def human_size(size: int) -> str:
@@ -115,6 +53,8 @@ def build_context() -> dict:
         "commit_msg": commit_msg,
         "safe_commit": html.escape(commit_msg, quote=False),
         "commit_hash": commit_hash,
+        "started_at": datetime.now(timezone.utc),
+        "duration": "0m 0s",
     }
 
 
@@ -134,9 +74,11 @@ def commit_line(ctx: dict) -> str:
 
 def build_start_message(ctx: dict) -> str:
     return (
+        f'<b>Status:</b> <b>BUILD STARTED</b>\n'
+        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>\n'
+        f'<b>Started:</b> {ctx["started_at"].strftime("%Y-%m-%d %H:%M UTC")}\n\n'
         f'<blockquote expandable>{ctx["safe_commit"]}</blockquote>\n\n'
         f'{source_line(ctx)}\n'
-        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>'
         f'{version_line(ctx)}'
         f'{commit_line(ctx)}'
     )
@@ -150,8 +92,10 @@ def build_complete_caption(ctx: dict, files: list[str], index: int) -> str:
     header += f'{html.escape(ctx["description"], quote=False)}</blockquote>'
     body = (
         f'{header}\n\n'
+        f'<b>Status:</b> <b>BUILD PASSED</b>\n'
+        f'<b>Workflow duration:</b> {ctx["duration"]}\n\n'
         f'{source_line(ctx)}\n'
-        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>'
+        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>\n'
         f'{version_line(ctx)}'
         f'{commit_line(ctx)}'
     )
@@ -163,16 +107,30 @@ def build_complete_caption(ctx: dict, files: list[str], index: int) -> str:
 
 def build_failure_message(ctx: dict) -> str:
     return (
+        f'<b>Status:</b> <b>BUILD FAILED</b>\n'
+        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>\n'
+        f'<b>Workflow duration:</b> {ctx["duration"]}\n\n'
         f'<blockquote expandable>{ctx["safe_commit"]}</blockquote>\n\n'
         f'{source_line(ctx)}\n'
-        f'<b>Type:</b> <code>{html.escape(ctx["build_type"], quote=False)}</code>\n'
-        f'<b>Status:</b> <b>FAILED</b>'
         f'{version_line(ctx)}'
         f'{commit_line(ctx)}'
     )
 
 
-def main() -> int:
+def sent_message_id(message) -> int:
+    if message is None or message.id is None:
+        raise RuntimeError("Telegram response did not include the sent message ID")
+    return message.id
+
+
+def write_output(name: str, value: str) -> None:
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as handle:
+            handle.write(f"{name}={value}\n")
+
+
+async def main() -> int:
     token = os.environ.get("BOT_TOKEN", "").strip()
     chat_id = os.environ.get("CHAT_ID", "").strip()
     if not token or not chat_id:
@@ -180,125 +138,52 @@ def main() -> int:
         return 0
 
     notify_type = os.environ.get("NOTIFY_TYPE", "complete")
-    delete_message_id = os.environ.get("DELETE_MSG_ID", "").strip()
-    api_base = os.environ.get("TELEGRAM_API_BASE", "").strip() or TELEGRAM_API_URL
+    api_id = os.environ.get("API_ID", "").strip()
+    api_hash = os.environ.get("API_HASH", "").strip()
+    if not api_id or not api_hash:
+        raise RuntimeError("TELEGRAM_API_ID and TELEGRAM_API_HASH are required")
+    client = TelegramClient(MemorySession(), int(api_id), api_hash)
+    await client.start(bot_token=token)
     ctx = build_context()
-
-    if notify_type == "start":
-        response = api_call(
-            "sendMessage",
-            token,
-            {
-                "chat_id": chat_id,
-                "text": build_start_message(ctx)[:MAX_MESSAGE],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            },
-            base_url=api_base,
-        )
-        message_id = response.get("result", {}).get("message_id")
-        if message_id is not None:
-            github_output = os.environ.get("GITHUB_OUTPUT")
-            if github_output:
-                with open(github_output, "a", encoding="utf-8") as handle:
-                    handle.write(f"message_id={message_id}\n")
+    try:
+        if notify_type == "start":
+            buttons = [[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]]
+            message = await client.send_message(chat_id, build_start_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
+            message_id = sent_message_id(message)
+            write_output("message_id", str(message_id))
+            write_output("started_at", ctx["started_at"].isoformat())
             print(f"message_id={message_id}")
+            return 0
 
-    elif notify_type == "complete":
-        use_telethon = bool(os.environ.get("API_ID", "").strip() and os.environ.get("API_HASH", "").strip())
-        default_limit = 2000 if use_telethon or api_base.rstrip("/") != TELEGRAM_API_URL else 50
-        limit_mb = int(os.environ.get("TELEGRAM_UPLOAD_LIMIT_MB", str(default_limit)))
-        limit_bytes = limit_mb * 1024 * 1024
-        files = [
-            item.strip()
-            for item in os.environ.get("FILE_PATH", "").replace(",", "\n").splitlines()
-            if item.strip()
-        ]
-        usable: list[str] = []
-        skipped: list[str] = []
-        for path in files:
-            if not os.path.isfile(path):
-                print(f"Attachment not found at: {path}, skipping")
-                continue
-            size = os.path.getsize(path)
-            if size > limit_bytes:
-                print(f"Skipping {path}: {human_size(size)} exceeds Telegram limit {limit_mb} MiB")
-                skipped.append(path)
-                continue
-            usable.append(path)
+        started_value = os.environ.get("RUN_STARTED_AT", "").strip()
+        started_at = datetime.fromisoformat(started_value.replace("Z", "+00:00")) if started_value else datetime.now(timezone.utc)
+        ctx["started_at"] = started_at
+        elapsed = max(0, int((datetime.now(timezone.utc) - started_at).total_seconds()))
+        ctx["duration"] = f"{elapsed // 60}m {elapsed % 60}s"
 
-        sent = 0
-        for index, path in enumerate(usable):
-            caption = build_complete_caption(ctx, usable, index)
-            if os.path.getsize(path) > 50 * 1024 * 1024 and use_telethon:
-                delivered = send_large_document(token, chat_id, path, caption)
-            else:
-                response = api_call(
-                    "sendDocument",
-                    token,
-                    {
-                        "chat_id": chat_id,
-                        "caption": caption,
-                        "parse_mode": "HTML",
-                    },
-                    file_path=path,
-                    base_url=api_base,
-                )
-                delivered = response.get("ok", False)
-            if delivered:
-                sent += 1
+        if notify_type == "complete":
+            paths = [p.strip() for p in os.environ.get("FILE_PATH", "").replace(",", "\n").splitlines() if p.strip()]
+            files = [p for p in paths if os.path.isfile(p)]
+            for path in paths:
+                if path not in files:
+                    print(f"Attachment not found at: {path}, skipping", file=sys.stderr)
+            if not files:
+                raise RuntimeError("No valid attachments to send")
+            for index, path in enumerate(files):
+                await client.send_file(chat_id, path, caption=build_complete_caption(ctx, files, index), parse_mode="html", buttons=[[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]] )
+        elif notify_type == "failure":
+            buttons = [[Button.url("See commit", ctx["commit_url"]), Button.url("Open workflow", ctx["workflow_url"])]]
+            await client.send_message(chat_id, build_failure_message(ctx)[:MAX_MESSAGE], parse_mode="html", link_preview=False, buttons=buttons)
+        else:
+            raise ValueError(f"Unsupported notification type: {notify_type}")
 
-        if not files:
-            print("No attachments provided, skipping upload")
-        if skipped:
-            lines = "\n".join(
-                f"• <code>{html.escape(os.path.basename(p), quote=False)}</code> "
-                f"({human_size(os.path.getsize(p))})"
-                for p in skipped
-            )
-            text = (
-                f"<b>⚠️ {html.escape(ctx['app_name'], quote=False)} attachment too large "
-                f"for Telegram ({limit_mb} MiB limit)</b>\n{lines}"
-            )
-            fallback_url = ctx["fallback_url"] or ctx["release_url"]
-            if fallback_url:
-                text += f'\n\n<b>Download:</b> <a href="{fallback_url}">{html.escape(fallback_url)}</a>'
-            api_call(
-                "sendMessage",
-                token,
-                {
-                    "chat_id": chat_id,
-                    "text": text[:MAX_MESSAGE],
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": "false",
-                },
-                base_url=api_base,
-            )
-        if sent == 0 and not skipped:
-            print("No Telegram attachments were sent")
-
-    elif notify_type == "failure":
-        api_call(
-            "sendMessage",
-            token,
-            {
-                "chat_id": chat_id,
-                "text": build_failure_message(ctx)[:MAX_MESSAGE],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            },
-            base_url=api_base,
-        )
-
-    if delete_message_id:
-        api_call(
-            "deleteMessage",
-            token,
-            {"chat_id": chat_id, "message_id": delete_message_id},
-            base_url=api_base,
-        )
+        delete_message_id = os.environ.get("DELETE_MSG_ID", "").strip()
+        if delete_message_id:
+            await client.delete_messages(chat_id, [int(delete_message_id)])
+    finally:
+        await client.disconnect()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(asyncio.run(main()))
