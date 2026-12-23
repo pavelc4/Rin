@@ -16,7 +16,7 @@ env_logger = "0.11"
 clap = { version = "4.6", features = ["derive"] }
 ureq = { version = "3.6.0", features = ["gzip"] }
 libc = "0.2"
-sha2 = "0.10"
+sha2 = "0.11"
 
 flate2 = "1.1"
 ar = "0.9"
